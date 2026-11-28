@@ -44,6 +44,13 @@
 #include <stddef.h>
 #include <string.h>
 
+// The crash report is also saved in exception handlers (see
+// secure_crash_report()). The MPU wrappers of the FreeRTOS API raise the
+// privilege by SVC, which is not allowed there (HardFault: lockup). The
+// callers are privileged anyway, so call the kernel function directly.
+#undef pcTaskGetName
+extern "C" char * pcTaskGetName( TaskHandle_t xTaskToQuery );
+
 COMMON char *crashfile;
 COMMON unsigned crashline;
 
@@ -103,8 +110,13 @@ typedef struct
   uint32_t state_vector[(sizeof(state_vector_t) + 3) / 4];
   uint32_t time;        // seconds since 1970, names the files
   uint32_t time_source; // crash_time_source_t
+  uint32_t write_attempts; // boots that started writing it, see write_pending_crash_report()
   uint32_t checksum; // last
 } crash_report_t;
+
+//!< A report whose writing crashed or hung the system this often is
+//!< dropped: otherwise a reproducible fault there would loop for ever.
+#define CRASH_REPORT_MAX_WRITE_ATTEMPTS 2
 
 typedef enum { TIME_UNKNOWN, TIME_GNSS, TIME_ESTIMATED } crash_time_source_t;
 
@@ -204,7 +216,7 @@ static uint32_t date_report (uint32_t &time_source)
       && (reset_count - last_crash_time.reset_count <= 1))
     {
       // +1 s: never the same file name as the previous report
-      time = last_crash_time.time + 1 + xTaskGetTickCount () / configTICK_RATE_HZ;
+      time = last_crash_time.time + 1 + xTaskGetTickCountFromISR () / configTICK_RATE_HZ; // FromISR: no MPU wrapper
       time_source = TIME_ESTIMATED;
     }
 
@@ -230,6 +242,7 @@ static void save_crash_report (bool user_initiated)
   crash_report.magic = 0;
   crash_report.firmware_id = firmware_id ();
   crash_report.user_initiated = user_initiated;
+  crash_report.write_attempts = 0;
   crash_report.line = crashline;
 
   const char *reason = (user_initiated && user_reset_reason) ? user_reset_reason : "";
@@ -262,8 +275,26 @@ static void save_crash_report (bool user_initiated)
 
 COMMON bool reboot_report_written = false; //!< see write_reboot_report()
 
-//!< Saves the crash information and resets. Nothing is written to the SD
-//!< card here: a WLAN session may hold it, see write_pending_crash_report().
+//!< Saves the crash report in RAM, where it survives the reset. Called right
+//!< where the fault is detected (exception handlers, watchdog early wakeup,
+//!< ASSERT), so the report is kept even if no task can run any more, e.g.
+//!< after a fault in uSD_handler_task or with the scheduler suspended.
+//!< Takes some 20-30 us. Privileged contexts only. Interrupted data
+//!< (state vector, observations) may be half updated.
+void secure_crash_report (bool user_initiated)
+{
+  // Keep a report that is still waiting for the SD card (e.g. a crash
+  // without a card, followed by "SD card inserted"): the first one counts.
+  // It also means: a report saved at the fault is not replaced by
+  // write_crash_dump() later. A firmware update has written its *.REBOOT
+  // already.
+  if ( ! crash_report_pending () && ! (user_initiated && reboot_report_written))
+    save_crash_report (user_initiated);
+}
+
+//!< Saves the crash information (if not done at the fault yet) and resets.
+//!< Nothing is written to the SD card here: a WLAN session may hold it, see
+//!< write_pending_crash_report().
 void write_crash_dump( bool user_initiated)
 {
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
@@ -274,11 +305,7 @@ void write_crash_dump( bool user_initiated)
   vTraceStop(); // keep the events leading up to the crash
 #endif
 
-  // Keep a report that is still waiting for the SD card (e.g. a crash
-  // without a card, followed by "SD card inserted"): the first one counts.
-  // A firmware update has written its *.REBOOT already.
-  if ( ! crash_report_pending () && ! (user_initiated && reboot_report_written))
-    save_crash_report (user_initiated);
+  secure_crash_report (user_initiated);
 
   delay( 100); // let a running SD transfer finish
   HAL_SD_DeInit (&hsd);
@@ -344,6 +371,16 @@ static void write_line (FIL &fp, char *buffer, const char *label, uint32_t value
   f_write (&fp, buffer, next - buffer, &writtenBytes);
 }
 
+//!< tracing was held back since the start-up, see initialize_RTOS_memory()
+static void restart_trace (void)
+{
+#if configUSE_TRACE_FACILITY
+  prvTraceInitCortexM ();
+  vTraceClear ();
+  vTraceStart ();
+#endif
+}
+
 //!< Writes the report saved by write_crash_dump() before the reset.
 //!< Caller holds fatfs_lock().
 void write_pending_crash_report (void)
@@ -352,6 +389,17 @@ void write_pending_crash_report (void)
     return;
 
   acquire_privileges(); // the report and the trace buffer are in protected RAM
+
+  // Counted before writing: if writing crashes or hangs the system (watchdog),
+  // the report stays pending and the next boot tries again - a limited
+  // number of times, not in an endless reset loop.
+  if (++crash_report.write_attempts > CRASH_REPORT_MAX_WRITE_ATTEMPTS)
+    {
+      crash_report.magic = 0;
+      restart_trace ();
+      return;
+    }
+  crash_report.checksum = crash_report_checksum ();
 
   FIL fp;
   char *buffer = (char *)mem_buffer; // use global buffer here
@@ -452,13 +500,7 @@ void write_pending_crash_report (void)
     }
 
   crash_report.magic = 0; // written once, even if the SD card failed
-
-#if configUSE_TRACE_FACILITY
-  // tracing was held back since the start-up, see initialize_RTOS_memory()
-  prvTraceInitCortexM ();
-  vTraceClear ();
-  vTraceStart ();
-#endif
+  restart_trace ();
 }
 
 COMMON uint8_t firmware_SHA256_digest[32];

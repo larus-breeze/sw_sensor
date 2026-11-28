@@ -602,6 +602,17 @@ void sync_logger(void)
 
 extern RestrictedTask amok_running_task_killer;
 
+//!< Freezes the trace and saves the crash report where the fault is detected:
+//!< it survives the reset even if uSD_handler_task never gets to
+//!< write_crash_dump(), see secure_crash_report(). Privileged contexts only.
+static void stop_trace_and_secure_report (void)
+{
+#if configUSE_TRACE_FACILITY
+  vTraceStop();
+#endif
+  secure_crash_report (user_initiated_reset);
+}
+
 //!< ASSERT() calls this from task or ISR context (e.g. spi.cpp's SPI2 DMA
 //!< IRQs). __get_IPSR() tells the contexts apart, since the
 //!< notify_give()+suspend() path below isn't ISR-safe.
@@ -615,6 +626,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   if (__get_IPSR() != 0) // interrupt/exception context - already privileged
     {
     register_dump.active_TCB = pxCurrentTCB;
+    stop_trace_and_secure_report ();
     uSD_handler_task.notify_give_from_ISR();
     amok_running_task_killer.resume_from_ISR();
     return;
@@ -624,6 +636,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   // faults before the real ASSERT() location is recorded.
   acquire_privileges();
   register_dump.active_TCB = pxCurrentTCB;
+  stop_trace_and_secure_report ();
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
   uSD_handler_task.notify_give();
   suspend();
@@ -678,6 +691,7 @@ extern "C" void finish_crash_handling( void)
   // remember what happened
   crashfile=(char *)"EXCEPTION";
   crashline=0;
+  stop_trace_and_secure_report ();
 
   // triggger error logging
   uSD_handler_task.notify_give_from_ISR();
@@ -700,6 +714,7 @@ extern "C" void handle_watchdog_trigger( void)
   // remember what happened
   crashfile=(char *)"WATCHDOG";
   crashline=0;
+  secure_crash_report (user_initiated_reset); // trace stopped above already
 
   watchdog_has_been_triggered = true;
 

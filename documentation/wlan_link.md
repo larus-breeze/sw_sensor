@@ -577,6 +577,19 @@ both `uSD_handler_task` (flight logging) and `wlan_link_handler_task`
   (the write hung for 30 s and left an empty file). A report that still waits for the SD card is not
   overwritten by a later reset: after a crash without a card, the reset
   on inserting it keeps the crash report.
+  The report is saved in RAM right where the fault is detected: in the
+  exception handler, the watchdog early-wakeup interrupt and `ASSERT()`
+  (`secure_crash_report()`, some 20-30 us). So it survives the reset even
+  if no task runs any more, e.g. after a fault in `uSD_handler_task`, with
+  `uSD_handler_task` blocked or with the scheduler suspended. These paths
+  call no MPU-wrapped FreeRTOS API: raising the privilege by SVC is not
+  allowed in a HardFault. Interrupted data (state vector, observations)
+  may be half updated. Not covered: a hang in an ISR or with interrupts
+  masked (the WWDG interrupt has the lowest priority, so it never runs),
+  a lockup, power loss.
+  Each boot that starts writing a report counts an attempt in the report.
+  If writing crashes or hangs the system, the next boot tries again, at
+  most twice; then the report is dropped instead of looping through resets.
 
 ### SD card driver
 

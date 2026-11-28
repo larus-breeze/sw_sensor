@@ -88,6 +88,7 @@ void write_crash_dump (bool) { abort (); }
 bool crash_report_pending (void) { return false; }
 void write_pending_crash_report (void) {}
 void write_reboot_report (const char *, FIL &) {}
+void secure_crash_report (bool) {}
 bool write_EEPROM_dump (const char *) { return true; }
 void make_firmware_digest (void) {}
 static unsigned file_number; // stands in for the date and time in the file name
