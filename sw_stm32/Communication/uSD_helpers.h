@@ -33,6 +33,10 @@ bool read_software_update (void);
 //!< as *.REBOOT instead of *.CRASHDUMP
 void write_crash_dump( bool user_initiated);
 
+//!< Saves the crash report in RAM at once, from an exception handler, an
+//!< ISR or privileged task code; see uSD_helpers.cpp.
+void secure_crash_report (bool user_initiated);
+
 //!< *.REBOOT written at once, before a reset into a new firmware.
 //!< Caller holds fatfs_lock() and privileges. file: a closed FIL that may
 //!< be reused; NOT in CCM RAM (e.g. not on a WLAN task stack): FatFs writes
