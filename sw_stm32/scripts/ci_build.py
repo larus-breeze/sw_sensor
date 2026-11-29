@@ -148,6 +148,16 @@ def level(value, prefix):
     return "-" + (v[0].upper() + v[1:] if prefix == "O" else v) if v else None
 
 
+def define(d):
+    """A .cproject define as a compiler argument (without -D)."""
+    d = d.strip()
+    # STM32CubeIDE stores a define that contains spaces in quotes, e.g. "NAME=__attribute__ ((...))";
+    # strip them only if they enclose the whole define, so NAME="text" keeps its quotes
+    if len(d) >= 2 and d[0] == d[-1] == '"':
+        d = d[1:-1]
+    return re.sub(r"\s*=\s*", "=", d, count=1)
+
+
 def compile_flags(cfg, rel, kind, target, extra, out):
     o = cfg.options(rel, kind)
     flags = list(target)
@@ -155,8 +165,7 @@ def compile_flags(cfg, rel, kind, target, extra, out):
         if key in o:
             flags.append(level(o[key][0], "O" if key.startswith("opt") else "g"))
     flags += ["-I" + os.path.relpath(resolve(p), out) for p in o.get("includepaths", (None, []))[1]]
-    # STM32CubeIDE stores a define that contains spaces in quotes, e.g. "NAME=__attribute__ ((...))"
-    flags += ["-D" + re.sub(r"\s*=\s*", "=", d.strip().strip('"'), count=1) for d in o.get("definedsymbols", (None, []))[1]]
+    flags += ["-D" + define(d) for d in o.get("definedsymbols", (None, []))[1]]
     for key, flag in WARNING_OPTIONS.items():
         if o.get(key, ("false",))[0] == "true":
             flags.append(flag)
