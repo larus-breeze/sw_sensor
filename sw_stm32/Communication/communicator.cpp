@@ -236,6 +236,10 @@ communicator_runnable (void*)
 	  pressures.dynamic_pressure = pitot_pressure;
 	  pressures.timestamp = new_data.timestamp;
 	  flex_file.append_record ( PRESSURE_DATA, pressures);
+
+	  new_input.type = PRESSURE_DATA;
+	  new_input.data = &pressures;
+	  organizer.on_new_information( new_input);
 	}
 
       // pick these values from the global variables
