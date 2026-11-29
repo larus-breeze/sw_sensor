@@ -37,7 +37,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           fetch-depth: 0 # the version header needs the tags
@@ -74,7 +74,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/name-images.sh stm32 ""
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: larus_sensor-${{ steps.images.outputs.sha }}-stm32
@@ -96,14 +96,14 @@ jobs:
       ARM_GNU_VERSION: 14.3.rel1
       ARM_GNU_SHA256: 8f6903f8ceb084d9227b9ef991490413014d991874a1e34074443c2a72b14dbd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           fetch-depth: 0 # create-git-info-header.py needs the tags
 
       - name: Cache Arm GNU Toolchain
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/arm-gnu-toolchain
           key: arm-gnu-toolchain-${{ env.ARM_GNU_VERSION }}-x86_64
@@ -146,7 +146,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/name-images.sh stm32 -armgnu
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: larus_sensor-${{ steps.images.outputs.sha }}-stm32
@@ -161,7 +161,7 @@ jobs:
     name: Host tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true # the tests use headers and sources from lib/
 
@@ -188,7 +188,7 @@ jobs:
       matrix:
         core: ['3.3.12']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -223,7 +223,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/name-images.sh esp32 ""
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: larus_sensor-${{ steps.images.outputs.sha }}-esp32
