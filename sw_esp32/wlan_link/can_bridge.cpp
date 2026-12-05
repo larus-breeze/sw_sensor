@@ -12,6 +12,7 @@
 
 #include "can_bridge.h"
 #include <WiFi.h>
+#include <lwip/sockets.h>
 #include "wlan_link_client.h"
 #include "wlan_link_protocol.h"
 
@@ -62,9 +63,29 @@ void setupCanBridge (void)
   server.setNoDelay (true);
 }
 
+//!< Never blocks: WiFiClient::write() waits up to 10 x 1 s for a full send
+//!< buffer (slow WiFi, a client that stopped reading), which would stall
+//!< the whole loop(), and may then give up with a truncated SLCAN record.
+//!< A client that can't take everything right away is dropped instead.
+static void sendToClient (SlcanClient &client, const char *data, size_t length)
+{
+  int fd = client.tcp.fd ();
+  if ((fd < 0) || (::send (fd, data, length, MSG_DONTWAIT) != (int) length))
+    client.tcp.stop ();
+}
+
 static void reply (SlcanClient &client, const char *text)
 {
-  client.tcp.write ((const uint8_t *) text, strlen (text));
+  sendToClient (client, text, strlen (text));
+}
+
+//!< WiFiClient::connected() takes an orderly close (recv() == 0) for an
+//!< open connection; without this a closed client keeps its slot.
+static bool peerClosed (SlcanClient &client)
+{
+  int fd = client.tcp.fd ();
+  uint8_t dummy;
+  return (fd >= 0) && (::recv (fd, &dummy, 1, MSG_PEEK | MSG_DONTWAIT) == 0);
 }
 
 static int hexDigit (char c)
@@ -269,7 +290,7 @@ static void deliverFrames (const wlan_link_can_frame_t *frames, unsigned count)
       unsigned length = 0;
       for (unsigned i = 0; i < count; ++i)
         length += formatFrame (frames[i], client.timestamps, outBuffer + length);
-      client.tcp.write ((const uint8_t *) outBuffer, length);
+      sendToClient (client, outBuffer, length);
     }
 }
 
@@ -308,8 +329,11 @@ void handleCanBridge (void)
   for (SlcanClient &client : clients)
     if (client.tcp.connected ())
       {
-        readCommands (client);
-        anyClient = true;
+        readCommands (client); // may drop the client, see sendToClient()
+        if (peerClosed (client)) // only after readCommands(): no data left then
+          client.tcp.stop ();
+        if (client.tcp.connected ())
+          anyClient = true;
       }
 
   if (! anyClient)

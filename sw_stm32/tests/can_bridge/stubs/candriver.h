@@ -14,13 +14,17 @@ extern int host_busy_polls_after_send;
 extern int host_sent_while_pending;
 extern bool host_scheduler_suspended;
 extern int host_sent_while_scheduler_running;
+extern bool host_driver_locked; // after a bus error, see can_driver_t::ready()
 void host_advance_us (unsigned us);
 
 class can_driver_t
 {
 public:
+  bool ready (void) const { return ! host_driver_locked; }
   bool send (const CANpacket &packet, uint32_t)
   {
+    if (host_driver_locked)
+      return true; // like the real driver: dropped, but reported as sent
     if (host_mailboxes_busy_polls != 0)
       ++host_sent_while_pending;
     if (! host_scheduler_suspended)

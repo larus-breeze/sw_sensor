@@ -760,32 +760,42 @@ COMMON static uint32_t can_exchange_cached_sequence_no;
 COMMON static uint32_t can_exchange_cached_request_crc32;
 COMMON static uint16_t can_exchange_cached_frame_len;
 
+//!< NACKs are built here, not in tx_frame_buffer, so a NACK to a garbled
+//!< retry keeps the cached CAN_EXCHANGE response for the next retry
+COMMON static __ALIGNED(32) uint8_t nack_frame_buffer[16 + sizeof(wlan_link_nack_payload_t) + 4];
+
 //!< sends a frame whose payload is already in tx_frame_buffer after the
 //!< header. Every frame gets a trailing CRC32 over its payload (word-padded like
 //!< UPLOAD_CHUNK's own trailer) - header_crc16 only covers the 12-byte
 //!< header, never the payload. payload_length in the header still reports
 //!< only the payload's own size, not this trailer.
-static void send_staged_frame (uint8_t frame_type, uint32_t sequence_no, uint16_t payload_len)
+static void transmit_staged_frame (uint8_t *buffer, uint32_t buffer_size, uint8_t frame_type,
+				   uint32_t sequence_no, uint16_t payload_len)
 {
-  ASSERT (16u + payload_len + 4u <= sizeof(tx_frame_buffer));
-  can_exchange_response_cached = false;
+  ASSERT (16u + payload_len + 4u <= buffer_size);
 
   wlan_link_frame_header_t header;
   fill_header (&header, frame_type, sequence_no, payload_len);
 
-  memcpy (tx_frame_buffer, &header, sizeof(header));
+  memcpy (buffer, &header, sizeof(header));
 
   uint32_t word_aligned_len = payload_len & ~3u;
-  uint32_t crc = wlan_link_crc32_update (wlan_link_crc32_init (), tx_frame_buffer + sizeof(header), word_aligned_len);
+  uint32_t crc = wlan_link_crc32_update (wlan_link_crc32_init (), buffer + sizeof(header), word_aligned_len);
   if (word_aligned_len != payload_len)
     {
       uint8_t padded[4] = { 0, 0, 0, 0 };
-      memcpy (padded, tx_frame_buffer + sizeof(header) + word_aligned_len, payload_len - word_aligned_len);
+      memcpy (padded, buffer + sizeof(header) + word_aligned_len, payload_len - word_aligned_len);
       crc = wlan_link_crc32_update (crc, padded, 4);
     }
-  memcpy (tx_frame_buffer + sizeof(header) + payload_len, &crc, sizeof(crc));
+  memcpy (buffer + sizeof(header) + payload_len, &crc, sizeof(crc));
 
-  arm_ready_and_transmit (tx_frame_buffer, (uint16_t) (sizeof(header) + payload_len + 4u));
+  arm_ready_and_transmit (buffer, (uint16_t) (sizeof(header) + payload_len + 4u));
+}
+
+static void send_staged_frame (uint8_t frame_type, uint32_t sequence_no, uint16_t payload_len)
+{
+  can_exchange_response_cached = false; // tx_frame_buffer is overwritten
+  transmit_staged_frame (tx_frame_buffer, sizeof(tx_frame_buffer), frame_type, sequence_no, payload_len);
 }
 
 //!< builds a frame in tx_frame_buffer and sends it via arm_ready_and_transmit()
@@ -809,7 +819,8 @@ static void send_nack (uint32_t sequence_no, wlan_link_nack_reason_t reason)
   wlan_link_nack_payload_t payload;
   payload.sequence_no = sequence_no;
   payload.reason = (uint8_t) reason;
-  send_frame (WLAN_FRAME_NACK, sequence_no, &payload, sizeof(payload));
+  memcpy (nack_frame_buffer + sizeof(wlan_link_frame_header_t), &payload, sizeof(payload));
+  transmit_staged_frame (nack_frame_buffer, sizeof(nack_frame_buffer), WLAN_FRAME_NACK, sequence_no, sizeof(payload));
 }
 
 //!< closes and removes a partially-received upload, e.g. after ABORT or a
@@ -1384,6 +1395,11 @@ static void handle_can_exchange (const wlan_link_frame_header_t &header, const u
       send_nack (header.sequence_no, WLAN_NACK_PAYLOAD_CRC);
       return;
     }
+
+  // The loop top checks this only every header timeout (2 s): a new
+  // session must not get the captured frames of the previous one.
+  if (can_bridge_check_idle ())
+    can_exchange_response_cached = false;
 
   if (can_exchange_response_cached && (header.sequence_no == can_exchange_cached_sequence_no)
       && (received_crc32 == can_exchange_cached_request_crc32))

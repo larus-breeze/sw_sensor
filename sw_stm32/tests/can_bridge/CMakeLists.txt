@@ -30,6 +30,6 @@ target_include_directories(can_bridge_test PRIVATE
 target_compile_options(can_bridge_test PRIVATE -Wall)
 
 enable_testing()
-foreach(scenario capture send_in_order rate_limit bus_busy malformed overflow idle_timeout)
+foreach(scenario capture send_in_order rate_limit locked bus_busy malformed overflow idle_timeout)
   add_test(NAME ${scenario} COMMAND can_bridge_test ${scenario})
 endforeach()

@@ -111,7 +111,7 @@ static uint8_t send_frame_in_order (const wlan_link_can_frame_t &frame)
   // it could preempt this task between picking a free mailbox and filling
   // it. Wait 0, nothing may block while the scheduler is suspended.
   vTaskSuspendAll ();
-  bool sent = CAN_driver.send (p, 0);
+  bool sent = CAN_driver.ready () && CAN_driver.send (p, 0); // send() reports success while locked
   xTaskResumeAll ();
   if (! sent)
     return WLAN_LINK_CAN_STATUS_BUS_BUSY;

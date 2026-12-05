@@ -245,8 +245,9 @@ void CAN_reset_timer_callback( TimerHandle_t)
 
 bool CAN_send( const CANpacket &p, unsigned max_delay)
 {
+  bool ready = CAN_driver.ready(); // otherwise send() only pretends
   bool sent = CAN_driver.send(p, max_delay);
-  if( sent)
+  if( sent && ready)
     can_bridge_tap( p, WLAN_LINK_CAN_FLAG_TX);
   return sent;
 }

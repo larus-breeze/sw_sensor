@@ -11,6 +11,7 @@
 //                  yielding at least every 2 ms (watchdog task)
 //   rate_limit     the token bucket allows a burst of 128, then 2 frames/ms
 //   bus_busy       mailboxes that never empty: one timeout, rest rejected
+//   locked         a driver locked after a bus error doesn't count as sent
 //   malformed      requests whose length doesn't match are refused
 //   overflow       a full capture buffer counts drops, MORE_PENDING
 //                  is set when a response can't take all frames
@@ -36,6 +37,7 @@ int host_busy_polls_after_send;
 int host_sent_while_pending;
 bool host_scheduler_suspended;
 int host_sent_while_scheduler_running;
+bool host_driver_locked;
 can_driver_t CAN_driver;
 
 void host_advance_us (unsigned us) { host_time_us += us; }
@@ -238,6 +240,16 @@ static void rate_limit (void)
   CHECK (CAN_driver.sent.size () == 160);
 }
 
+static void locked (void)
+{
+  exchange ({});
+  host_driver_locked = true;
+  exchange_result result = exchange (block (3, 0x7F3));
+  CHECK (result.header.sent == 0);
+  CHECK (result.header.rejected == 3);
+  CHECK (result.header.status == WLAN_LINK_CAN_STATUS_BUS_BUSY);
+}
+
 static void bus_busy (void)
 {
   exchange ({});
@@ -318,6 +330,7 @@ int main (int argc, char **argv)
     { "capture", capture },
     { "send_in_order", send_in_order },
     { "rate_limit", rate_limit },
+    { "locked", locked },
     { "bus_busy", bus_busy },
     { "malformed", malformed },
     { "overflow", overflow },

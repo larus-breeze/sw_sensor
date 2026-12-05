@@ -445,6 +445,8 @@ pkill socat
 sleep 1
 
 socat pty,link=/tmp/ttyLarus,raw,echo=0 tcp:192.168.4.1:3333 &
+# wait for the pty link, stop waiting if socat ended (no connection)
+while [ ! -e /tmp/ttyLarus ] && kill -0 $! 2>/dev/null; do sleep 0.1; done
 # slcand puts /dev/ in front of a path outside /dev, so pass the pty itself
 sudo slcand -o -c -s8 $(readlink -f /tmp/ttyLarus) can0
 sudo ip link set can0 up
