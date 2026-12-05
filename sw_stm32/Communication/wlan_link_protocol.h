@@ -71,8 +71,9 @@ typedef enum
   WLAN_FRAME_ROOT_LIST_REQUEST       = 0x1A, //!< like LIST_REQUEST, all files in the root directory - see "Debug page"
   WLAN_FRAME_ROOT_DOWNLOAD_BEGIN     = 0x1B, //!< like DOWNLOAD_BEGIN, a file in the root directory
   WLAN_FRAME_ROOT_DELETE_REQUEST     = 0x1C, //!< like DELETE_REQUEST, a file in the root directory
+  WLAN_FRAME_CAN_EXCHANGE            = 0x1D, //!< ESP32->STM32, payload: frames to send + CRC32, answered with captured frames - see "CAN bridge"
 
-  WLAN_FRAME_ACK                     = 0x81, //!< STM32->ESP32, payload: sequence number acknowledged (4B)
+  WLAN_FRAME_ACK                   = 0x81, //!< STM32->ESP32, payload: sequence number acknowledged (4B)
   WLAN_FRAME_NACK                    = 0x82, //!< STM32->ESP32, payload: sequence number (4B) + reason (1B)
   WLAN_FRAME_DATA                    = 0x83, //!< STM32->ESP32, payload depends on the request being answered
 } wlan_link_frame_type_t;
@@ -92,6 +93,7 @@ typedef enum
   WLAN_NACK_BAD_FILENAME      = 0x0B,
   WLAN_NACK_SD_CARD_BUSY      = 0x0C, //!< uSD_handler_task currently holds the SD card (landing/takeoff transition race), retry shortly
   WLAN_NACK_SD_CARD_FULL      = 0x0D, //!< no room left on the SD card for the upload
+  WLAN_NACK_BAD_REQUEST       = 0x0E, //!< payload length doesn't match its content (CAN_EXCHANGE)
 } wlan_link_nack_reason_t;
 
 //!< confirmation token FORMAT_REQUEST must carry - not a security mechanism,
@@ -214,6 +216,50 @@ typedef struct
   uint32_t chunk_index;
   uint32_t valid_bytes;
 } wlan_link_download_chunk_response_header_t;
+
+//!< CAN bridge, see documentation/wlan_link.md "CAN bridge"
+#define WLAN_LINK_CAN_MAX_SEND      80u  //!< frames per CAN_EXCHANGE request, >= one sw_tools/can_sw_update block (75)
+#define WLAN_LINK_CAN_MAX_CAPTURED 128u  //!< frames per CAN_EXCHANGE response
+
+#define WLAN_LINK_CAN_FLAG_TX     0x01u  //!< sent by this sensor (CAN_send()), not received from the bus
+
+typedef struct
+{
+  uint32_t timestamp_ms;      //!< STM32 tick count at capture, ignored in requests
+  uint32_t id;                //!< 11-bit standard ID, upper bits reserved
+  uint8_t  dlc;
+  uint8_t  flags;             //!< WLAN_LINK_CAN_FLAG_*
+  uint8_t  reserved[2];
+  uint8_t  data[8];
+} wlan_link_can_frame_t;
+
+static_assert (sizeof(wlan_link_can_frame_t) == 20, "CAN frame record must be 20 bytes on the wire");
+
+//!< CAN_EXCHANGE request: this, then frame_count wlan_link_can_frame_t to send, then a CRC32 like UPLOAD_CHUNK's
+typedef struct
+{
+  uint16_t frame_count;
+  uint8_t  reserved[2];
+} wlan_link_can_exchange_request_t;
+
+#define WLAN_LINK_CAN_STATUS_MORE_PENDING  0x01u //!< more captured frames waiting, poll again right away
+#define WLAN_LINK_CAN_STATUS_RATE_LIMITED  0x04u //!< frames rejected: send rate limit
+#define WLAN_LINK_CAN_STATUS_BUS_BUSY      0x08u //!< frames rejected: transmit mailboxes didn't empty (no ACK, bus off)
+#define WLAN_LINK_CAN_STATUS_INVALID       0x10u //!< frames rejected: ID or DLC out of range
+#define WLAN_LINK_CAN_STATUS_NO_MEMORY     0x20u //!< bridge unavailable, capture buffer couldn't be allocated
+
+//!< DATA response to CAN_EXCHANGE: this, then frame_count captured wlan_link_can_frame_t
+typedef struct
+{
+  uint16_t frame_count;
+  uint8_t  status;            //!< WLAN_LINK_CAN_STATUS_*
+  uint8_t  reserved;
+  uint32_t dropped;           //!< captured frames lost (buffer full) since the bridge became active
+  uint16_t sent;              //!< frames of this request put on the bus
+  uint16_t rejected;          //!< frames of this request not sent, see status
+} wlan_link_can_exchange_response_t;
+
+static_assert (sizeof(wlan_link_can_exchange_response_t) == 12, "CAN exchange response header must be 12 bytes on the wire");
 #pragma pack(pop)
 
 //!< CRC16/CCITT-FALSE (init 0xFFFF, poly 0x1021, no reflect, no final xor) - protects the frame header only

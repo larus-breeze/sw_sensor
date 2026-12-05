@@ -84,6 +84,13 @@ public:
   //!< latest microphone record; supportedOut=false for an STM32 build without
   //!< MICROPHONE_REQUEST (NACK). false: link failure
   bool microphoneRequest (wlan_link_microphone_payload_t &out, bool &supportedOut);
+  //!< CAN bridge: sends up to WLAN_LINK_CAN_MAX_SEND frames and fetches up to
+  //!< WLAN_LINK_CAN_MAX_CAPTURED captured ones into capturedOut.
+  //!< supportedOut=false for an STM32 build without CAN_EXCHANGE (NACK).
+  //!< false: link failure
+  bool canExchange (const wlan_link_can_frame_t *toSend, uint16_t sendCount,
+                    wlan_link_can_exchange_response_t &responseOut, wlan_link_can_frame_t *capturedOut,
+                    bool &supportedOut);
 
 private:
   spi_device_handle_t spiDevice;

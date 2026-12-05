@@ -25,6 +25,7 @@
 #include "FreeRTOS_wrapper.h"
 #include "candriver.h"
 #include "CAN_distributor.h"
+#include "CAN_bridge.h"
 
 #define CAN_LIST_SIZE 10
 
@@ -63,6 +64,7 @@ void CAN_RX_task_code (void*)
   while (1)
     {
       CAN_driver.receive( p);
+      can_bridge_tap( p, 0);
       distribute_CAN_packet(p);
     }
 }

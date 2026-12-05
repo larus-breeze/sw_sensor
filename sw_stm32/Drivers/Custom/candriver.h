@@ -61,6 +61,20 @@ public:
     return ret;
   }
   bool send_can_packet( const CANpacket &msg); //!< helper function
+  //! false for 10 s after a bus error: send() then drops frames but
+  //! reports success
+  bool ready( void) const
+  {
+    return ! locked;
+  }
+  //! bxCAN sends pending mailboxes by ID, equal IDs by mailbox number, so a
+  //! frame sequence with one ID (CAN bridge) keeps its order only if each
+  //! frame waits for this
+  bool tx_mailboxes_empty( void) const
+  {
+    const uint32_t all = CAN_TSR_TME0 | CAN_TSR_TME1 | CAN_TSR_TME2;
+    return (CAN1->TSR & all) == all;
+  }
   Queue <CANpacket> get_RX_Queue( void ) const
   {
     return RX_queue;

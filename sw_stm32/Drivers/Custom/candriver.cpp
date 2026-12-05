@@ -26,6 +26,7 @@
 
 #include "generic_CAN_driver.h"
 #include "candriver.h"
+#include "CAN_bridge.h"
 
 #include "stm32f4xx_hal.h"
 #include "stm32f4xx_hal_can.h"
@@ -196,10 +197,12 @@ void can_driver_t::initialize(void)
   sFilterConfig.FilterBank = 0;
   sFilterConfig.FilterMode = CAN_FILTERMODE_IDMASK;
   sFilterConfig.FilterScale = CAN_FILTERSCALE_32BIT;
+  // any 11-bit ID, but IDE = 0: the RX interrupt reads only the 11-bit
+  // ID field, a 29-bit frame would arrive with a wrong ID
   sFilterConfig.FilterIdHigh = 0x0000;
   sFilterConfig.FilterIdLow = 0x0000;
   sFilterConfig.FilterMaskIdHigh = 0x0000;
-  sFilterConfig.FilterMaskIdLow = 0x0000;
+  sFilterConfig.FilterMaskIdLow = CAN_RI0R_IDE; // same bit layout as the filter register
   sFilterConfig.FilterFIFOAssignment = CAN_RX_FIFO0;
   sFilterConfig.FilterActivation = ENABLE;
   sFilterConfig.SlaveStartFilterBank = 14;
@@ -244,7 +247,11 @@ void CAN_reset_timer_callback( TimerHandle_t)
 
 bool CAN_send( const CANpacket &p, unsigned max_delay)
 {
-  return CAN_driver.send(p, max_delay);
+  bool ready = CAN_driver.ready(); // otherwise send() only pretends
+  bool sent = CAN_driver.send(p, max_delay);
+  if( sent && ready)
+    can_bridge_tap( p, WLAN_LINK_CAN_FLAG_TX);
+  return sent;
 }
 
 #if RUN_CAN_TESTER

@@ -20,6 +20,8 @@ The sketch is split across multiple files in `wlan_link/`
 - `web_server.{h,cpp}` — the update/log-file web UI (STM32 update, ESP32
   self-update, log file browser, SD card format, WiFi client mode config)
 - `uart_bridge.{h,cpp}` — the UART/WiFi TCP and Bluetooth bridge
+- `can_bridge.{h,cpp}` — the CAN bus/WiFi TCP bridge (SLCAN, port 3333),
+  see "CAN bridge" in `documentation/wlan_link.md`
 
 ## WiFi client mode
 
