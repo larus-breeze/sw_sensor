@@ -338,10 +338,12 @@ void handleCanBridge (void)
 
   if (! anyClient)
     {
-      // No polling then - the STM32 side stops capturing on its own.
-      sendQueueCount = 0;
+      // No polling then - the STM32 side stops capturing on its own. Frames
+      // already acknowledged with 'z' still go out: a client may send and
+      // close right away (echo ... | nc).
       morePending = false;
-      return;
+      if (sendQueueCount == 0)
+        return;
     }
 
   unsigned long now = millis ();
@@ -349,7 +351,7 @@ void handleCanBridge (void)
     {
       if ((long) (now - linkRetryAtMs) < 0)
         {
-          sendQueueCount = 0; // nobody to send them to
+          sendQueueCount = 0; // the STM32 link is down, they cannot reach the bus
           return;
         }
       linkBackoff = false;
