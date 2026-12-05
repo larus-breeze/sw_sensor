@@ -17,6 +17,7 @@
 #include "web_server.h"
 #include "wlan_link_client.h"
 #include "uart_bridge.h"
+#include "can_bridge.h"
 
 //!< AP SSID, reused as the Bluetooth device name
 static char ssid[AP_IDENTITY_SSID_MAX_LEN];
@@ -58,6 +59,7 @@ void setup ()
   setupWifi (ssid, password);
   setupWebServer ();
   setupUartBridge ();
+  setupCanBridge ();
 
   Serial.println ("Larus Sensor ESP32 ready");
   Serial.print ("WiFi AP SSID: ");
@@ -73,4 +75,5 @@ void loop ()
     startBluetoothBridge (ssid);
   handleWebServerClient ();
   handleUartBridge ();
+  handleCanBridge ();
 }

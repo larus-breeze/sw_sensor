@@ -26,6 +26,7 @@
 
 #include "generic_CAN_driver.h"
 #include "candriver.h"
+#include "CAN_bridge.h"
 
 #include "stm32f4xx_hal.h"
 #include "stm32f4xx_hal_can.h"
@@ -244,7 +245,10 @@ void CAN_reset_timer_callback( TimerHandle_t)
 
 bool CAN_send( const CANpacket &p, unsigned max_delay)
 {
-  return CAN_driver.send(p, max_delay);
+  bool sent = CAN_driver.send(p, max_delay);
+  if( sent)
+    can_bridge_tap( p, WLAN_LINK_CAN_FLAG_TX);
+  return sent;
 }
 
 #if RUN_CAN_TESTER

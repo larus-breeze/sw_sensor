@@ -44,6 +44,7 @@
 #include "wlan_link_protocol.h"
 #include "wlan_link_handler.h"
 #include "microphone_driver.h"
+#include "CAN_bridge.h"
 #include <string.h>
 
 extern SPI_HandleTypeDef hspi2;
@@ -751,21 +752,28 @@ static bool arm_ready_for_header (wlan_link_frame_header_t *header, uint32_t tim
     }
 }
 
-//!< builds a frame in tx_frame_buffer and sends it via arm_ready_and_transmit().
-//!< Every frame gets a trailing CRC32 over its payload (word-padded like
+//!< CAN_EXCHANGE response still in tx_frame_buffer, for a retry of the same
+//!< request - re-running it would send its frames twice and lose the
+//!< captured frames of the lost response
+COMMON static bool can_exchange_response_cached;
+COMMON static uint32_t can_exchange_cached_sequence_no;
+COMMON static uint32_t can_exchange_cached_request_crc32;
+COMMON static uint16_t can_exchange_cached_frame_len;
+
+//!< sends a frame whose payload is already in tx_frame_buffer after the
+//!< header. Every frame gets a trailing CRC32 over its payload (word-padded like
 //!< UPLOAD_CHUNK's own trailer) - header_crc16 only covers the 12-byte
 //!< header, never the payload. payload_length in the header still reports
 //!< only the payload's own size, not this trailer.
-static void send_frame (uint8_t frame_type, uint32_t sequence_no, const void *payload, uint16_t payload_len)
+static void send_staged_frame (uint8_t frame_type, uint32_t sequence_no, uint16_t payload_len)
 {
   ASSERT (16u + payload_len + 4u <= sizeof(tx_frame_buffer));
+  can_exchange_response_cached = false;
 
   wlan_link_frame_header_t header;
   fill_header (&header, frame_type, sequence_no, payload_len);
 
   memcpy (tx_frame_buffer, &header, sizeof(header));
-  if (payload_len > 0)
-    memcpy (tx_frame_buffer + sizeof(header), payload, payload_len);
 
   uint32_t word_aligned_len = payload_len & ~3u;
   uint32_t crc = wlan_link_crc32_update (wlan_link_crc32_init (), tx_frame_buffer + sizeof(header), word_aligned_len);
@@ -778,6 +786,15 @@ static void send_frame (uint8_t frame_type, uint32_t sequence_no, const void *pa
   memcpy (tx_frame_buffer + sizeof(header) + payload_len, &crc, sizeof(crc));
 
   arm_ready_and_transmit (tx_frame_buffer, (uint16_t) (sizeof(header) + payload_len + 4u));
+}
+
+//!< builds a frame in tx_frame_buffer and sends it via arm_ready_and_transmit()
+static void send_frame (uint8_t frame_type, uint32_t sequence_no, const void *payload, uint16_t payload_len)
+{
+  ASSERT (16u + payload_len + 4u <= sizeof(tx_frame_buffer));
+  if (payload_len > 0)
+    memcpy (tx_frame_buffer + sizeof(wlan_link_frame_header_t), payload, payload_len);
+  send_staged_frame (frame_type, sequence_no, payload_len);
 }
 
 static void send_ack (uint32_t sequence_no)
@@ -1203,6 +1220,8 @@ static void handle_download_begin (const wlan_link_frame_header_t &header, const
 //!< cached-retry path
 static void send_download_chunk_response (uint32_t request_sequence_no, const download_slot_t &slot)
 {
+  can_exchange_response_cached = false; // tx_frame_buffer is overwritten below
+
   wlan_link_download_chunk_response_header_t resp_header;
   resp_header.chunk_index = slot.chunk_index;
   resp_header.valid_bytes = slot.valid_bytes;
@@ -1346,6 +1365,47 @@ static void handle_microphone_request (const wlan_link_frame_header_t &header)
 	response.band_dBFS[i] = record.band_dBFS[i];
     }
   send_frame (WLAN_FRAME_DATA, header.sequence_no, &response, sizeof(response));
+}
+
+//!< The response is built in place in tx_frame_buffer - up to
+//!< WLAN_LINK_CAN_MAX_CAPTURED frames, no second buffer of that size needed.
+static void handle_can_exchange (const wlan_link_frame_header_t &header, const uint8_t *payload)
+{
+  uint32_t request_len = header.payload_length; // trailing 4B CRC32 already excluded by caller
+  if ((request_len & 3u) != 0)
+    {
+      send_nack (header.sequence_no, WLAN_NACK_BAD_REQUEST);
+      return;
+    }
+  uint32_t received_crc32;
+  memcpy (&received_crc32, payload + request_len, sizeof(received_crc32));
+  if (wlan_link_crc32_update (wlan_link_crc32_init (), payload, request_len) != received_crc32)
+    {
+      send_nack (header.sequence_no, WLAN_NACK_PAYLOAD_CRC);
+      return;
+    }
+
+  if (can_exchange_response_cached && (header.sequence_no == can_exchange_cached_sequence_no)
+      && (received_crc32 == can_exchange_cached_request_crc32))
+    {
+      arm_ready_and_transmit (tx_frame_buffer, can_exchange_cached_frame_len);
+      return;
+    }
+
+  uint8_t *response = tx_frame_buffer + sizeof(wlan_link_frame_header_t);
+  uint32_t response_len = can_bridge_exchange (payload, request_len, response,
+					       sizeof(tx_frame_buffer) - sizeof(wlan_link_frame_header_t) - 4u);
+  if (response_len == 0)
+    {
+      send_nack (header.sequence_no, WLAN_NACK_BAD_REQUEST);
+      return;
+    }
+  send_staged_frame (WLAN_FRAME_DATA, header.sequence_no, (uint16_t) response_len);
+
+  can_exchange_response_cached = true;
+  can_exchange_cached_sequence_no = header.sequence_no;
+  can_exchange_cached_request_crc32 = received_crc32;
+  can_exchange_cached_frame_len = (uint16_t) (sizeof(wlan_link_frame_header_t) + response_len + 4u);
 }
 
 //!< Deliberately ungated - unlike every other WLAN command that touches
@@ -1531,6 +1591,9 @@ static void dispatch_frame (const wlan_link_frame_header_t &header, uint8_t *pay
     case WLAN_FRAME_DOWNLOAD_END:
       handle_download_end (header);
       break;
+    case WLAN_FRAME_CAN_EXCHANGE:
+      handle_can_exchange (header, payload);
+      break;
     default:
       send_nack (header.sequence_no, WLAN_NACK_NOT_IMPLEMENTED); // unrecognized frame type
       break;
@@ -1642,6 +1705,9 @@ void wlan_link_handler_runnable (void*)
 	    suspend ();
 	}
 
+      if (can_bridge_check_idle ())
+	can_exchange_response_cached = false; // a new ESP32 session may reuse the sequence number
+
       // reference, not a local copy - arm_ready_for_header() below needs a
       // DMA-reachable (non-CCM) target; see rx_header_buffer's declaration
       wlan_link_frame_header_t &header = rx_header_buffer;
@@ -1680,7 +1746,8 @@ void wlan_link_handler_runnable (void*)
 	  continue;
 	}
 
-      bool carries_trailing_crc32 = (header.frame_type == WLAN_FRAME_UPLOAD_CHUNK);
+      bool carries_trailing_crc32 = (header.frame_type == WLAN_FRAME_UPLOAD_CHUNK)
+	  || (header.frame_type == WLAN_FRAME_CAN_EXCHANGE);
       uint32_t bytes_to_receive = header.payload_length + (carries_trailing_crc32 ? 4u : 0u);
 
       if (bytes_to_receive > sizeof(rx_payload_buffer))

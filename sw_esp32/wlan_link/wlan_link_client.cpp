@@ -228,7 +228,8 @@ bool WlanLinkClient::checkPayloadTrailerCrc32 (const uint8_t *buf, uint32_t payl
 static bool isHighVolumeFrame (uint8_t frameType)
 {
   return (frameType == WLAN_FRAME_UPLOAD_CHUNK) || (frameType == WLAN_FRAME_DOWNLOAD_CHUNK_REQUEST)
-      || (frameType == WLAN_FRAME_LIST_REQUEST) || (frameType == WLAN_FRAME_ROOT_LIST_REQUEST);
+      || (frameType == WLAN_FRAME_LIST_REQUEST) || (frameType == WLAN_FRAME_ROOT_LIST_REQUEST)
+      || (frameType == WLAN_FRAME_CAN_EXCHANGE); // polled every few ms while a CAN bridge client is connected
 }
 
 bool WlanLinkClient::exchangeOnce (uint8_t frameType, uint32_t sequenceNo,
@@ -854,6 +855,59 @@ bool WlanLinkClient::microphoneRequest (wlan_link_microphone_payload_t &out, boo
   if (! ((respHeader.frame_type == WLAN_FRAME_DATA) && (respHeader.payload_length == sizeof(out))))
     return false;
   memcpy (&out, respBuf, sizeof(out));
+  supportedOut = true;
+  return true;
+}
+
+bool WlanLinkClient::canExchange (const wlan_link_can_frame_t *toSend, uint16_t sendCount,
+                                  wlan_link_can_exchange_response_t &responseOut, wlan_link_can_frame_t *capturedOut,
+                                  bool &supportedOut)
+{
+  // static: too large for the loop task's stack. aligned(4): see headerBuf's
+  // doc comment in exchangeOnce()
+  static uint8_t __attribute__((aligned(4)))
+    reqBuf[sizeof(wlan_link_can_exchange_request_t) + WLAN_LINK_CAN_MAX_SEND * sizeof(wlan_link_can_frame_t)];
+  static uint8_t __attribute__((aligned(4)))
+    respBuf[sizeof(wlan_link_can_exchange_response_t) + WLAN_LINK_CAN_MAX_CAPTURED * sizeof(wlan_link_can_frame_t) + 4]; // +4: see statusRequest()
+
+  supportedOut = false;
+  if (sendCount > WLAN_LINK_CAN_MAX_SEND)
+    return false;
+
+  wlan_link_can_exchange_request_t req;
+  req.frame_count = sendCount;
+  req.reserved[0] = req.reserved[1] = 0;
+  memcpy (reqBuf, &req, sizeof(req));
+  memcpy (reqBuf + sizeof(req), toSend, sendCount * sizeof(wlan_link_can_frame_t));
+  uint16_t reqLen = (uint16_t) (sizeof(req) + sendCount * sizeof(wlan_link_can_frame_t)); // always word-aligned
+  uint32_t crc = wlan_link_crc32_update (wlan_link_crc32_init (), reqBuf, reqLen);
+
+  // The STM32 answers a retry with the same sequence number from its cache,
+  // so a lost response doesn't send the frames twice.
+  uint32_t sequenceNo = nextSequenceNo++;
+  wlan_link_frame_header_t respHeader;
+  for (unsigned attempt = 0; ; ++attempt)
+    {
+      if (! exchangeWithRetry (WLAN_FRAME_CAN_EXCHANGE, sequenceNo, reqBuf, reqLen, (const uint8_t *) &crc,
+                                respBuf, sizeof(respBuf), 4, respHeader, WLAN_LINK_READY_TIMEOUT_MS, true))
+        return false;
+      if (respHeader.frame_type != WLAN_FRAME_NACK)
+        break;
+      wlan_link_nack_payload_t nack;
+      memcpy (&nack, respBuf, sizeof(nack));
+      if (nack.reason == WLAN_NACK_NOT_IMPLEMENTED)
+        return true; // older STM32 firmware
+      // a corrupted request was not processed, it is safe to send it again
+      if ((nack.reason != WLAN_NACK_PAYLOAD_CRC) || (attempt + 1 >= WLAN_LINK_RETRY_COUNT))
+        return false;
+    }
+  if ((respHeader.frame_type != WLAN_FRAME_DATA) || (respHeader.payload_length < sizeof(responseOut)))
+    return false;
+  memcpy (&responseOut, respBuf, sizeof(responseOut));
+  if ((responseOut.frame_count > WLAN_LINK_CAN_MAX_CAPTURED)
+      || (respHeader.payload_length != sizeof(responseOut) + responseOut.frame_count * sizeof(wlan_link_can_frame_t)))
+    return false;
+  memcpy (capturedOut, respBuf + sizeof(responseOut), responseOut.frame_count * sizeof(wlan_link_can_frame_t));
   supportedOut = true;
   return true;
 }

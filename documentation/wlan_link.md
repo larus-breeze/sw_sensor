@@ -121,6 +121,7 @@ Offset  Field           Size    Note
 | 0x1A  | ROOT_LIST_REQUEST     | ESP32 -> STM32| entry index (4B), as LIST_REQUEST, see "Debug page" |
 | 0x1B  | ROOT_DOWNLOAD_BEGIN   | ESP32 -> STM32| filename (48B), as DOWNLOAD_BEGIN |
 | 0x1C  | ROOT_DELETE_REQUEST   | ESP32 -> STM32| filename (48B), as DELETE_REQUEST |
+| 0x1D  | CAN_EXCHANGE          | ESP32 -> STM32| frames to send + CRC32, see "CAN bridge" |
 | 0x81  | ACK                   | STM32 -> ESP32| sequence number being acknowledged (4 B) |
 | 0x82  | NACK                  | STM32 -> ESP32| sequence number + reason code (5 B) |
 | 0x83  | DATA                  | STM32 -> ESP32| payload depends on the request being answered |
@@ -137,13 +138,14 @@ mismatch, `0x03` out-of-sequence, `0x04` SD card not available, `0x05`
 file already exists with a version >= incoming, `0x06` rejected —
 logging active (see "Logging pause"), `0x07` file not found, `0x08`
 format confirmation token mismatch, `0x0D` SD card full (upload: no room
-for the directory entry, or a short write).
+for the directory entry, or a short write), `0x0E` bad request (CAN_EXCHANGE
+length doesn't match its frame count).
 
 A failed upload chunk (or a browser that goes away mid-upload) makes the
 ESP32 send `UPLOAD_ABORT` right away, so the STM32 deletes the partial
 file and releases the SD card immediately instead of after its 30s
 session idle timeout. Before uploading, the web UI also compares the
-file size (plus a 256KB margin) with `sdFreeBytes` and refuses up front
+file size (plus a 256KB margin) with `memory.freeBytes` and refuses up front
 if it can't fit; an older ESP32 shows `0x0D` as "unknown error".
 
 Every frame carries a `Sequence No.`; upload chunks are idempotent
@@ -426,6 +428,64 @@ documentation/microphone_ENL.md); `record_count` tells
 a new record from a repeated one. An older STM32 build NACKs the frame
 (`NOT_IMPLEMENTED`), which the page reports as "no microphone support".
 
+## CAN bridge
+
+WiFi clients see all CAN traffic and can send frames, e.g. with
+python-can (`interface="slcan", channel="socket://192.168.4.1:3333"`) or
+as a SocketCAN interface, so `sw_tools/can_sw_update` (`larus-fu`) can
+run over it. `192.168.4.1` is the sensor's own access point; in WiFi
+client mode use the IP shown in the web UI's Info table.
+
+Reading the bus on Linux as `can0` (`socat`, `can-utils`):
+
+```bash
+# clean up an earlier session, its can0 hangs on a dead connection
+sudo pkill slcand
+pkill socat
+sleep 1
+
+socat pty,link=/tmp/ttyLarus,raw,echo=0 tcp:192.168.4.1:3333 &
+# slcand puts /dev/ in front of a path outside /dev, so pass the pty itself
+sudo slcand -o -c -s8 $(readlink -f /tmp/ttyLarus) can0
+sudo ip link set can0 up
+candump -t a can0          # cansend can0 123#112233 sends a frame
+```
+
+Only 11-bit IDs, no RTR frames.
+
+* **ESP32** (`can_bridge.cpp`): SLCAN (Lawicel ASCII) TCP server on port
+  3333, up to 2 clients. Only the bus's own 1 Mbit/s is accepted (`S8`);
+  29-bit and RTR frames are refused. While a client is connected it sends
+  `CAN_EXCHANGE` every 10 ms, right away when frames are waiting to be
+  sent or the STM32 reports more captured frames. Sending is refused only
+  for a client opened with `L` (listen only).
+* **STM32** (`CAN_bridge.cpp`): captures every frame received
+  (`CAN_RX_task`) and every frame `CAN_send()` put on the bus, marked
+  `WLAN_LINK_CAN_FLAG_TX`, timestamped with the 1 ms tick, into a queue
+  of 128 frames - allocated on the first `CAN_EXCHANGE`, so the bridge
+  costs no heap unless used. Lost frames are counted (`dropped`).
+  Capturing stops 2 s after the last `CAN_EXCHANGE`; while stopped, the
+  hooks only check a flag.
+* **Sending** goes through `CAN_driver.send()`, not `CAN_send()`, so a
+  client's frames aren't echoed back (SocketCAN echoes locally already;
+  other clients don't see them). Each frame waits until all three
+  transmit mailboxes are empty: bxCAN sends pending mailboxes by ID and
+  equal IDs by mailbox number, which would reorder a sequence of frames
+  with one ID, like a `can_sw_update` block. Refused: beyond the token bucket (burst 128, one
+  `can_sw_update` block is 75 frames; 2000 frames/s), invalid ID/DLC,
+  and when the mailboxes don't empty within 10 ms (no ACK, bus off).
+  After the first refused frame the rest of the request is refused too -
+  a gap in a sequence is worse than a shorter one. The response reports
+  sent/refused counts and the reason.
+* **Retries**: the ESP32 retries a failed exchange with the same
+  sequence number. The STM32 answers a retry (same sequence number and
+  request CRC) from the response still in `tx_frame_buffer`, so frames
+  aren't sent twice and captured frames of a lost response aren't lost.
+  If all retries fail the ESP32 drops the frames it tried to send.
+
+An older STM32 build NACKs `CAN_EXCHANGE`; the ESP32 then retries once
+a second and clients see no frames.
+
 ## Debug page
 
 `http://larus.local/debug` (linked as "Debug data" from the Info table
@@ -460,7 +520,7 @@ network can't be reached at boot, is lost later for more than
 `STA_LOST_GRACE_MS` (10s), or a background retry attempt
 (`STA_RETRY_INTERVAL_MS`, 60s) times out (`STA_RETRY_CONNECT_TIMEOUT_MS`,
 8s). Once connected as a client, the web UI and the NMEA TCP bridge move
-to whatever IP that network assigns (`/status`'s `wifiIp`) - no longer
+to whatever IP that network assigns (`/status`'s `wifi.ip`) - no longer
 the fixed `192.168.4.1`.
 
 The web UI is also reachable as `http://larus.local`, on either the
