@@ -1396,11 +1396,6 @@ static void handle_can_exchange (const wlan_link_frame_header_t &header, const u
       return;
     }
 
-  // The loop top checks this only every header timeout (2 s): a new
-  // session must not get the captured frames of the previous one.
-  if (can_bridge_check_idle ())
-    can_exchange_response_cached = false;
-
   if (can_exchange_response_cached && (header.sequence_no == can_exchange_cached_sequence_no)
       && (received_crc32 == can_exchange_cached_request_crc32))
     {
@@ -1721,8 +1716,11 @@ void wlan_link_handler_runnable (void*)
 	    suspend ();
 	}
 
-      if (can_bridge_check_idle ())
-	can_exchange_response_cached = false; // a new ESP32 session may reuse the sequence number
+      // Stops the capture only. The cached CAN_EXCHANGE response stays: a
+      // retry can come later than this timeout (the ESP32 waits 3 s for a
+      // lost response), and running it again would send its frames twice.
+      // A new ESP32 session starts at a random sequence number instead.
+      can_bridge_check_idle ();
 
       // reference, not a local copy - arm_ready_for_header() below needs a
       // DMA-reachable (non-CCM) target; see rx_header_buffer's declaration

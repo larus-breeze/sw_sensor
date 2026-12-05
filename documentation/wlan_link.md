@@ -95,7 +95,7 @@ starts with a fixed 16-byte header, optionally followed by a payload:
 Offset  Field           Size    Note
 0x00    Frame Type      1 B     see below
 0x01    Reserved        3 B     0x00, padding for alignment
-0x04    Sequence No.    4 B     monotonically increasing, starts at 0 per session
+0x04    Sequence No.    4 B     increasing, random start per ESP32 boot (`UPLOAD_CHUNK`: chunk index)
 0x08    Payload Length  4 B     0 for control frames
 0x0C    Header CRC16    2 B     CCITT, over bytes [0x00:0x0C)
 0x0E    Reserved        2 B     0x00
@@ -485,6 +485,10 @@ the STM32 CAN filter and never reach the bridge.
   request CRC) from the response still in `tx_frame_buffer`, so frames
   aren't sent twice and captured frames of a lost response aren't lost.
   If all retries fail the ESP32 drops the frames it tried to send.
+  The cache is kept after the 2 s capture timeout, because a retry after a
+  lost response comes only after the ESP32's 3 s response timeout. A
+  restarted ESP32 starts at a random sequence number, so it does not hit
+  the cached response of its previous session.
 
 An older STM32 build NACKs `CAN_EXCHANGE`; the ESP32 then retries once
 a second and clients see no frames.

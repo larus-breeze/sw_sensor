@@ -64,7 +64,10 @@ void WlanLinkClient::begin (void)
 
   initSpiBus ();
 
-  nextSequenceNo = 0;
+  // random, not 0: the STM32 answers a CAN_EXCHANGE with the sequence
+  // number of its cached response from that cache, and a restarted ESP32
+  // must not hit the response of its previous session
+  nextSequenceNo = esp_random ();
 
   WLAN_LOG ("[WLAN] begin(): READY (IO%d) reads %s at startup\n",
                   WLAN_LINK_PIN_READY, (digitalRead (WLAN_LINK_PIN_READY) == HIGH) ? "HIGH" : "LOW");
