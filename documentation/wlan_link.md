@@ -453,7 +453,8 @@ sudo ip link set can0 up
 candump -t a can0          # cansend can0 123#112233 sends a frame
 ```
 
-Only 11-bit IDs, no RTR frames.
+Only 11-bit IDs, no RTR frames. 29-bit frames on the bus are dropped by
+the STM32 CAN filter and never reach the bridge.
 
 * **ESP32** (`can_bridge.cpp`): SLCAN (Lawicel ASCII) TCP server on port
   3333, up to 2 clients. Only the bus's own 1 Mbit/s is accepted (`S8`);
