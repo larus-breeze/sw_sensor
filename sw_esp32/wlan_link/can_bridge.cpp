@@ -11,6 +11,7 @@
  **************************************************************************/
 
 #include "can_bridge.h"
+#include <errno.h>
 #include <WiFi.h>
 #include <lwip/sockets.h>
 #include "wlan_link_client.h"
@@ -25,6 +26,12 @@
 #define CAN_BRIDGE_LINE_MAX            32u // longest command: 't' + 3 + 1 + 16 + '\r'
 // one received frame on the wire: 'T' + 8 + 1 + 16 + 4 (timestamp) + '\r'
 #define CAN_BRIDGE_MAX_LINE_OUT        31u
+// Per-client output buffer: rides out short WiFi stalls (lwIP's own send
+// buffer is only TCP_SND_BUF = 5744 bytes). Captured frames may fill it up
+// to CAN_BRIDGE_REPLY_RESERVE, so command replies ('z' acks) always fit.
+#define CAN_BRIDGE_OUT_BUFFER       16384u
+#define CAN_BRIDGE_REPLY_RESERVE      512u
+#define CAN_BRIDGE_STALL_TIMEOUT_MS  5000u // no send progress: drop the client
 
 #define SLCAN_OK     "\r"
 #define SLCAN_ERROR  "\a"
@@ -38,6 +45,9 @@ struct SlcanClient
   bool open;        //!< O or L received: frames are delivered
   bool listenOnly;  //!< opened with L: sending refused
   bool timestamps;  //!< Z1
+  char *out;        //!< CAN_BRIDGE_OUT_BUFFER bytes, heap: .bss (DRAM) has no room
+  size_t outLength;
+  unsigned long lastProgressMs; //!< last send progress, or when out became non-empty
 };
 
 static WiFiServer server (CAN_BRIDGE_TCP_PORT);
@@ -50,33 +60,76 @@ static unsigned sendQueueCount;
 
 static wlan_link_can_frame_t exchangeSend[WLAN_LINK_CAN_MAX_SEND];
 static wlan_link_can_frame_t exchangeCaptured[WLAN_LINK_CAN_MAX_CAPTURED];
-static char outBuffer[WLAN_LINK_CAN_MAX_CAPTURED * CAN_BRIDGE_MAX_LINE_OUT];
 
 static unsigned long lastExchangeMs;
 static unsigned long linkRetryAtMs;
+static unsigned long sendHoldUntilMs; //!< after RATE_LIMITED: let the STM32's token bucket refill
 static bool linkBackoff;
 static bool morePending;
 
 void setupCanBridge (void)
 {
+  for (SlcanClient &client : clients)
+    client.out = (char *) malloc (CAN_BRIDGE_OUT_BUFFER); // slot unused if this fails
   server.begin ();
   server.setNoDelay (true);
 }
 
+//!< Only for abnormal drops, an orderly close by the client isn't logged.
+static void dropClient (SlcanClient &client, const char *reason)
+{
+  unsigned long now = millis (); // same prefix as WLAN_LOG()
+  Serial.printf ("[%lu.%03lu] CAN bridge: client dropped, %s\n", now / 1000, now % 1000, reason);
+  client.tcp.stop ();
+}
+
 //!< Never blocks: WiFiClient::write() waits up to 10 x 1 s for a full send
-//!< buffer (slow WiFi, a client that stopped reading), which would stall
-//!< the whole loop(), and may then give up with a truncated SLCAN record.
-//!< A client that can't take everything right away is dropped instead.
-static void sendToClient (SlcanClient &client, const char *data, size_t length)
+//!< buffer, which would stall the whole loop(), and may then give up with a
+//!< truncated SLCAN record. Data goes to the client's own buffer instead,
+//!< flushOut() passes it on. Only whole records are queued; a captured frame
+//!< that doesn't fit is dropped (like a USB adapter on overflow), a reply
+//!< that doesn't fit drops the client.
+static void queueOut (SlcanClient &client, const char *data, size_t length, bool isReply)
+{
+  size_t limit = isReply ? CAN_BRIDGE_OUT_BUFFER : CAN_BRIDGE_OUT_BUFFER - CAN_BRIDGE_REPLY_RESERVE;
+  if (client.outLength + length > limit)
+    {
+      if (isReply)
+        dropClient (client, "output buffer full");
+      return;
+    }
+  if (client.outLength == 0)
+    client.lastProgressMs = millis ();
+  memcpy (client.out + client.outLength, data, length);
+  client.outLength += length;
+}
+
+//!< A client is dropped only on a socket error or when it took nothing for
+//!< CAN_BRIDGE_STALL_TIMEOUT_MS, not when lwIP's send buffer is full for a
+//!< moment.
+static void flushOut (SlcanClient &client)
 {
   int fd = client.tcp.fd ();
-  if ((fd < 0) || (::send (fd, data, length, MSG_DONTWAIT) != (int) length))
-    client.tcp.stop ();
+  if ((client.outLength == 0) || (fd < 0))
+    return;
+  int sent = ::send (fd, client.out, client.outLength, MSG_DONTWAIT);
+  if (sent > 0)
+    {
+      client.outLength -= (size_t) sent;
+      memmove (client.out, client.out + sent, client.outLength);
+      client.lastProgressMs = millis ();
+    }
+  else if ((sent < 0) && ((errno == EPIPE) || (errno == ECONNRESET) || (errno == ENOTCONN)))
+    client.tcp.stop (); // the client went away
+  else if ((sent < 0) && (errno != EAGAIN) && (errno != EWOULDBLOCK))
+    dropClient (client, strerror (errno));
+  else if ((millis () - client.lastProgressMs) >= CAN_BRIDGE_STALL_TIMEOUT_MS)
+    dropClient (client, "not reading for 5 s");
 }
 
 static void reply (SlcanClient &client, const char *text)
 {
-  sendToClient (client, text, strlen (text));
+  queueOut (client, text, strlen (text), true);
 }
 
 //!< WiFiClient::connected() takes an orderly close (recv() == 0) for an
@@ -197,9 +250,12 @@ static void handleCommand (SlcanClient &client, const char *line, unsigned lengt
     }
 }
 
+//!< Stops while the send queue is full: the rest stays in the TCP receive
+//!< buffer, so TCP flow control slows the sender down. Refusing the frame
+//!< instead would lose it silently - slcand ignores the error reply.
 static void readCommands (SlcanClient &client)
 {
-  while (client.tcp.available ())
+  while ((sendQueueCount < CAN_BRIDGE_SEND_QUEUE) && client.tcp.available ())
     {
       char c = (char) client.tcp.read ();
       if (c == '\n')
@@ -226,7 +282,7 @@ static void acceptClients (void)
   if (! server.hasClient ())
     return;
   for (SlcanClient &client : clients)
-    if (! client.tcp.connected ())
+    if ((client.out != nullptr) && ! client.tcp.connected ())
       {
         client.tcp.stop ();
         client.tcp = server.accept ();
@@ -236,6 +292,7 @@ static void acceptClients (void)
         client.open = false;
         client.listenOnly = false;
         client.timestamps = false;
+        client.outLength = 0;
         return;
       }
   WiFiClient rejected = server.accept (); // no free slot
@@ -287,10 +344,10 @@ static void deliverFrames (const wlan_link_can_frame_t *frames, unsigned count)
     {
       if (! client.tcp.connected () || ! client.open)
         continue;
-      unsigned length = 0;
+      char record[CAN_BRIDGE_MAX_LINE_OUT];
       for (unsigned i = 0; i < count; ++i)
-        length += formatFrame (frames[i], client.timestamps, outBuffer + length);
-      sendToClient (client, outBuffer, length);
+        queueOut (client, record, formatFrame (frames[i], client.timestamps, record), false);
+      flushOut (client);
     }
 }
 
@@ -318,6 +375,15 @@ static void exchangeWithStm32 (void)
     }
 
   morePending = (response.status & WLAN_LINK_CAN_STATUS_MORE_PENDING) != 0;
+  // Rate-limited frames were never handed to the CAN controller and are the
+  // tail of this request (the STM32 refuses all after the first failure):
+  // put them back, they still sit in the queue's slots.
+  if ((response.status & WLAN_LINK_CAN_STATUS_RATE_LIMITED) && (response.rejected <= toSend))
+    {
+      sendQueueHead = (sendQueueHead + CAN_BRIDGE_SEND_QUEUE - response.rejected) % CAN_BRIDGE_SEND_QUEUE;
+      sendQueueCount += response.rejected;
+      sendHoldUntilMs = millis () + CAN_BRIDGE_POLL_INTERVAL_MS;
+    }
   deliverFrames (exchangeCaptured, response.frame_count);
 }
 
@@ -329,8 +395,11 @@ void handleCanBridge (void)
   for (SlcanClient &client : clients)
     if (client.tcp.connected ())
       {
-        readCommands (client); // may drop the client, see sendToClient()
-        if (peerClosed (client)) // only after readCommands(): no data left then
+        readCommands (client); // may drop the client, see queueOut()
+        flushOut (client);     // may drop the client too
+        // only after readCommands(): no data left then; pending output still
+        // goes out (half-closed sender), flushOut() drops it if that fails
+        if (peerClosed (client) && (client.outLength == 0))
           client.tcp.stop ();
         if (client.tcp.connected ())
           anyClient = true;
@@ -356,6 +425,7 @@ void handleCanBridge (void)
         }
       linkBackoff = false;
     }
-  if (morePending || (sendQueueCount > 0) || ((now - lastExchangeMs) >= CAN_BRIDGE_POLL_INTERVAL_MS))
+  bool sendDue = (sendQueueCount > 0) && ((long) (now - sendHoldUntilMs) >= 0);
+  if (morePending || sendDue || ((now - lastExchangeMs) >= CAN_BRIDGE_POLL_INTERVAL_MS))
     exchangeWithStm32 ();
 }
