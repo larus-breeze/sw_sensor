@@ -463,8 +463,10 @@ the STM32 CAN filter and never reach the bridge.
   sent or the STM32 reports more captured frames. Sending is refused only
   for a client opened with `L` (listen only). Output to each client goes
   through its own 16 KB buffer (heap) to ride out WiFi stalls; when it is
-  full, received frames are dropped, the connection stays. A client is
-  dropped only on a socket error or after 5 s without taking any data,
+  full, received frames are dropped, the connection stays. 512 bytes of
+  it are kept for command replies; a client that doesn't read while it
+  keeps sending fills those too and is dropped. A client is also dropped
+  on a socket error or after 5 s without taking any data. Each drop is
   logged on the serial console (`CAN bridge: client dropped, ...`).
 * **STM32** (`CAN_bridge.cpp`): captures every frame received
   (`CAN_RX_task`) and every frame `CAN_send()` put on the bus, marked

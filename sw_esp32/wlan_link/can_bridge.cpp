@@ -104,9 +104,9 @@ static void queueOut (SlcanClient &client, const char *data, size_t length, bool
   client.outLength += length;
 }
 
-//!< A client is dropped only on a socket error or when it took nothing for
+//!< A client is dropped on a socket error or when it took nothing for
 //!< CAN_BRIDGE_STALL_TIMEOUT_MS, not when lwIP's send buffer is full for a
-//!< moment.
+//!< moment. queueOut() drops it too when a reply doesn't fit.
 static void flushOut (SlcanClient &client)
 {
   int fd = client.tcp.fd ();
@@ -354,6 +354,8 @@ static void deliverFrames (const wlan_link_can_frame_t *frames, unsigned count)
 static void exchangeWithStm32 (void)
 {
   unsigned toSend = sendQueueCount < WLAN_LINK_CAN_MAX_SEND ? sendQueueCount : WLAN_LINK_CAN_MAX_SEND;
+  if ((long) (millis () - sendHoldUntilMs) < 0)
+    toSend = 0; // rate limited a moment ago: only poll for captured frames
   for (unsigned i = 0; i < toSend; ++i)
     exchangeSend[i] = sendQueue[(sendQueueHead + i) % CAN_BRIDGE_SEND_QUEUE];
   // Taken off the queue even if the exchange fails: after the link's own
@@ -397,9 +399,11 @@ void handleCanBridge (void)
       {
         readCommands (client); // may drop the client, see queueOut()
         flushOut (client);     // may drop the client too
-        // only after readCommands(): no data left then; pending output still
-        // goes out (half-closed sender), flushOut() drops it if that fails
-        if (peerClosed (client) && (client.outLength == 0))
+        // pending output still goes out (half-closed sender), flushOut()
+        // drops it if that fails. available(): readCommands() stops while the
+        // send queue is full, and WiFiClient may still hold unread commands
+        // in its own buffer although the socket already reports the close.
+        if (peerClosed (client) && (client.outLength == 0) && (client.tcp.available () == 0))
           client.tcp.stop ();
         if (client.tcp.connected ())
           anyClient = true;
