@@ -461,7 +461,13 @@ the STM32 CAN filter and never reach the bridge.
   29-bit and RTR frames are refused. While a client is connected it sends
   `CAN_EXCHANGE` every 10 ms, right away when frames are waiting to be
   sent or the STM32 reports more captured frames. Sending is refused only
-  for a client opened with `L` (listen only).
+  for a client opened with `L` (listen only). Output to each client goes
+  through its own 16 KB buffer (heap) to ride out WiFi stalls; when it is
+  full, received frames are dropped, the connection stays. 512 bytes of
+  it are kept for command replies; a client that doesn't read while it
+  keeps sending fills those too and is dropped. A client is also dropped
+  on a socket error or after 5 s without taking any data. Each drop is
+  logged on the serial console (`CAN bridge: client dropped, ...`).
 * **STM32** (`CAN_bridge.cpp`): captures every frame received
   (`CAN_RX_task`) and every frame `CAN_send()` put on the bus, marked
   `WLAN_LINK_CAN_FLAG_TX`, timestamped with the 1 ms tick, into a queue
@@ -479,7 +485,12 @@ the STM32 CAN filter and never reach the bridge.
   and when the mailboxes don't empty within 10 ms (no ACK, bus off).
   After the first refused frame the rest of the request is refused too -
   a gap in a sequence is worse than a shorter one. The response reports
-  sent/refused counts and the reason.
+  sent/refused counts and the reason. The ESP32 puts frames refused for
+  the rate limit back into its send queue and sends them again 10 ms later
+  (they never reached the CAN controller). It stops reading from the
+  client while its send queue (160 frames) is full, so TCP flow control
+  slows the sender down: SLCAN error replies don't help, slcand ignores
+  them, and a refused frame would be lost silently.
 * **Retries**: the ESP32 retries a failed exchange with the same
   sequence number. The STM32 answers a retry (same sequence number and
   request CRC) from the response still in `tx_frame_buffer`, so frames

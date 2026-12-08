@@ -95,18 +95,29 @@ namespace CAN_driver_ISR
    */
   extern "C" void CAN1_RX0_IRQHandler (void)
   {
-    CANpacket msg;
+    // The FIFO release takes a few CAN clock cycles. Returning before it is
+    // done re-enters this handler with an empty FIFO, whose output mailbox
+    // then shows the stale frame of three messages ago (3-slot ring): seen
+    // as X, X+1, X+2, X. So read only while FMP0 says a frame is pending,
+    // and wait for each release to complete.
+    while ((CANx->RF0R & CAN_RF0R_FMP0) != 0)
+      {
+	CANpacket msg;
 
-    msg.id = 0x07FF & (uint16_t) (CANx->sFIFOMailBox[0].RIR >> 21);
-    msg.dlc = (uint8_t) 0x0F & CANx->sFIFOMailBox[0].RDTR;
-    msg.data_w[0] = CANx->sFIFOMailBox[0].RDLR;
-    msg.data_w[1] = CANx->sFIFOMailBox[0].RDHR;
+	msg.id = 0x07FF & (uint16_t) (CANx->sFIFOMailBox[0].RIR >> 21);
+	msg.dlc = (uint8_t) 0x0F & CANx->sFIFOMailBox[0].RDTR;
+	msg.data_w[0] = CANx->sFIFOMailBox[0].RDLR;
+	msg.data_w[1] = CANx->sFIFOMailBox[0].RDHR;
 
-    bool result = CAN_driver.RX_queue.send_from_ISR (msg);
+	bool result = CAN_driver.RX_queue.send_from_ISR (msg);
 #if CAN_RX_ERROR_REPORT
-    ASSERT(result == true); // trap for RX queue overrun
+	ASSERT(result == true); // trap for RX queue overrun
 #endif
-    CANx->RF0R |= CAN_RF0R_RFOM0; // release FIFO 0
+	// plain write: FULL0/FOVR0 are write-1-to-clear, |= would clear them
+	CANx->RF0R = CAN_RF0R_RFOM0; // release FIFO 0
+	while ((CANx->RF0R & CAN_RF0R_RFOM0) != 0)
+	  ; // cleared by hardware once released, takes a few cycles
+      }
   }
 
   extern "C" void CAN1_TX_IRQHandler (void)
