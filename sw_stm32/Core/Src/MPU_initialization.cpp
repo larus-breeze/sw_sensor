@@ -83,7 +83,7 @@ extern "C" void MPU_initialization(void)
 
 #if SET_FPU_FLUSH_TO_ZERO
   uint32_t fpscr = __get_FPSCR(); // set FPU flush to zero mode
-  fpscr |= FPU_FPDSCR_FZ_Msk;	  // NANs will become 0.0f
+  fpscr |= FPU_FPDSCR_FZ_Msk;	  // denormal results and inputs become 0.0f (NaNs are not affected)
   __set_FPSCR(fpscr);
 #endif
 
