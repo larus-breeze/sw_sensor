@@ -55,13 +55,15 @@ void GNSS_data_lock( unsigned lock_it)
 #if SUPPORT_D_GNSS_ACCURACY
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo, D_GNSS_accuracy_t &acc) :
 		coordinates( coo),
+		noise(),
 		accuracy( acc),
 		fix_type(FIX_none),
 		num_SV(0)
 	{}
 #else
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo) :
-		coordinates( coo)
+		coordinates( coo),
+		noise()
 	{}
 #endif
 
@@ -136,6 +138,8 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	set_TOW( UTC_TOW + GNSS_PACKET_DELAY_MS);
 
 	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
+	noise.hAcc = pvt.hAcc * SCALE_MM;
+	noise.vAcc = pvt.vAcc * SCALE_MM;
 
 	coordinates.velocity[NORTH] = pvt.speed[NORTH] * SCALE_MM;
 	coordinates.velocity[EAST]  = pvt.speed[EAST]  * SCALE_MM;
@@ -191,11 +195,13 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
+	    noise.heading_acc = (float)(p.acc_heading) * 1.745329252e-7f;
 	    coordinates.sat_fix_type |= SAT_HEADING;
 	  }
 	else
 	  {
 	    coordinates.relPosHeading = 0.0f;
+	    noise.heading_acc = 0.0f;
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	  }
 
@@ -245,11 +251,13 @@ GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
+	    noise.heading_acc = (float)(p.acc_heading) * 1.745329252e-7f;
 	    coordinates.sat_fix_type |= SAT_HEADING;
 	  }
 	else
 	  {
 	    coordinates.relPosHeading = 0.0f;
+	    noise.heading_acc = 0.0f;
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	  }
 
@@ -312,5 +320,6 @@ void GNSS_type::report_dead_GNSS (void)
   coordinates.GNSS_MSL_altitude	= ZERO;
   coordinates.speed_acc 	= ZERO;
   coordinates.sat_fix_type	= ZERO;
+  noise.hAcc = noise.vAcc = noise.heading_acc = ZERO;
   GNSS_new_data_ready.set();
 }

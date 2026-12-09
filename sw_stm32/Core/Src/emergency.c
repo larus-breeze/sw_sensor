@@ -73,13 +73,68 @@ void analyze_fault_stack(volatile unsigned int * hardfault_args)
   finish_crash_handling();
 }
 
-void FPU_IRQHandler( void)
+// FPSCR cumulative exception flags
+#define FPSCR_IOC 0x01 // invalid operation (NaN)
+#define FPSCR_DZC 0x02 // division by zero
+#define FPSCR_OFC 0x04 // overflow
+#define FPSCR_UFC 0x08 // underflow (result denormal / flushed to zero)
+#define FPSCR_IXC 0x10 // inexact
+#define FPSCR_IDC 0x80 // input denormal
+#define FPSCR_FATAL_FLAGS     ( FPSCR_IOC | FPSCR_DZC | FPSCR_OFC)
+#define FPSCR_EXCEPTION_FLAGS ( FPSCR_FATAL_FLAGS | FPSCR_UFC | FPSCR_IXC | FPSCR_IDC)
+
+/**
+ * @brief  Inspect and clear the FPU exception flags of the interrupted context
+ * @param  exc_return EXC_RETURN value (LR on FPU_IRQHandler entry)
+ * @retval 1 if only benign flags (underflow, inexact, input denormal) were set
+ *
+ * The flags must be read from (and cleared in) the FPU context stacked for the
+ * interrupted code, not from the live FPSCR: inside the handler FPSCR holds
+ * FPDSCR's defaults, and on exception return the stacked FPSCR is restored -
+ * leaving a flag set there re-triggers the FPU IRQ.
+ */
+uint32_t FPU_exception_is_benign( uint32_t exc_return)
 {
-  register_dump.FPU_StatusControlRegister = __get_FPSCR();
-  // patch FPFSR on the stack FPU context to avoid triggering the FPU IRQ recursively
-  *(__IO uint32_t*)(FPU->FPCAR +0x40) = register_dump.FPU_StatusControlRegister & ~0x8f;
+  uint32_t fpscr;
+  if( (exc_return & 0x10) == 0) // extended frame: interrupted code has an FPU context
+    {
+      __IO uint32_t * stacked_fpscr = (__IO uint32_t *)( FPU->FPCAR + 0x40);
+      (void)__get_FPSCR(); // FPU access: forces pending lazy stacking, so the frame is valid
+      fpscr = *stacked_fpscr;
+      *stacked_fpscr = fpscr & ~FPSCR_EXCEPTION_FLAGS; // avoid triggering the FPU IRQ again
+    }
+  else
+    {
+      fpscr = __get_FPSCR();
+      __set_FPSCR( fpscr & ~FPSCR_EXCEPTION_FLAGS);
+    }
+
+  if( fpscr & FPSCR_FATAL_FLAGS)
+    {
+      register_dump.FPU_StatusControlRegister = fpscr;
+      return 0;
+    }
+  return 1;
+}
+
+/**
+ * @brief  FPU exception interrupt
+ *
+ * Underflow, inexact and input-denormal are numerically harmless (e.g. tiny
+ * variances in Kalman filters) and are just cleared.
+ * Invalid operation, division by zero and overflow are fatal -> crash dump.
+ */
+__attribute__((naked)) void FPU_IRQHandler( void)
+{
   __asm volatile
   (
+      " push {r4, lr}                                                  \n"
+      " mov r0, lr                                                     \n"
+      " bl FPU_exception_is_benign                                     \n"
+      " pop {r4, lr}                                                   \n"
+      " cbz r0, 1f                                                     \n"
+      " bx lr                                                          \n"
+      "1:                                                              \n"
       " mov r5, #0                                                     \n"
       " tst lr, #4                                                     \n"
       " ite eq                                                         \n"

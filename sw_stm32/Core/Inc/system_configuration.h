@@ -38,6 +38,10 @@
 #define CAN_RX_ERROR_REPORT		1
 #define CRASFILE_ON_USER_RESET		1
 
+// AHRS selection (lib/NAV_Algorithms/AHRS_ins_vel.h, navigator.h)
+#define INS_VEL_2ND_AHRS		1 // run the INSLIB ins_vel Kalman AHRS
+#define INS_VEL_MAIN_AHRS		1 // ... and use it as main AHRS (AHRS_type keeps running for setup / restart)
+
 #define RUN_GNSS			1
 #define RUN_MTi_1_MODULE 		1
 #define RUN_MS5611_MODULE 		1

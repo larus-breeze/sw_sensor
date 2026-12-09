@@ -41,8 +41,16 @@
 #include "communicator.h"
 #include "flexible_log_file_implementation.h"
 #include "system_support.h"
+#include <new>
 
 COMMON D_GNSS_coordinates_t coordinates;
+
+// The organizer (with navigator and both AHRS filters, ~6.4 KB) is too big
+// for the COM task stack: keep it in COMMON memory, constructed in place by
+// communicator_runnable(). Not a function-local static: its guard variable
+// would end up in .bss, outside the MPU regions of this unprivileged task.
+static COMMON __attribute__((aligned(alignof(organizer_t))))
+  uint8_t organizer_memory[sizeof(organizer_t)];
 #if SUPPORT_D_GNSS_ACCURACY
 COMMON D_GNSS_accuracy_t accuracy;
 #endif
@@ -138,7 +146,7 @@ communicator_runnable (void*)
 
   report_horizon_avalability();
 
-  organizer_t organizer( coordinates, observations);
+  organizer_t &organizer = * new( organizer_memory) organizer_t( coordinates, observations);
   organizer.initialize_before_measurement();
 
   GNSS_configuration_t GNSS_configuration =
@@ -260,6 +268,7 @@ communicator_runnable (void*)
 
 	  bool success = GNSS_data_guard.lock( 2);
 	  ASSERT( success);
+	  organizer.update_GNSS_noise( GNSS.get_noise());
 	  organizer.on_new_information( new_input);
 	  GNSS_data_guard.release();
 
