@@ -145,6 +145,7 @@ __attribute__((naked)) void FPU_IRQHandler( void)
       "	vstmia r2, {s0-s31}		 			       \n"
       " ldr r2, handler1_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler1_address_const: .word analyze_fault_stack   	       \n"
       " FPU_register_const: .word FPU_register_dump       	       \n"
   );
@@ -155,7 +156,7 @@ __attribute__((naked)) void FPU_IRQHandler( void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 NMI_Handler(void)
 {
   __asm volatile
@@ -168,6 +169,7 @@ NMI_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler5u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler5u_address_const: .word analyze_fault_stack	       \n"
   );
 }
@@ -177,7 +179,7 @@ NMI_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 HardFault_Handler(void)
 {
   __asm volatile
@@ -190,6 +192,7 @@ HardFault_Handler(void)
       " ldr r1, [r0, #24]                                       \n"
       " ldr r2, handler2_address_const                          \n"
       " bx r2                                                   \n"
+      " .align 2                                                \n"
       " handler2_address_const: .word analyze_fault_stack	\n"
   );
 }
@@ -199,11 +202,12 @@ HardFault_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 MemManage_Handler(void)
 {
-  register_dump.Bad_Memory_Address = *(int*) 0xe000ed34;
-  register_dump.Memory_Fault_status    = *(uint8_t*) 0xe000ed28;
+  // Naked: no C code allowed here - MMFAR and MMFSR are captured in
+  // analyze_fault_stack() into register_dump.Bad_Memory_Address and
+  // register_dump.Memory_Fault_status.
   // If you are stranded here:
   // Check Bad_Memory_Address and Bad_Instruction_Address !
 	  // 0x92 : Stack overflow (push)
@@ -221,6 +225,7 @@ MemManage_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler3_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler3_address_const: .word analyze_fault_stack   	       \n"
   );
 }
@@ -230,11 +235,12 @@ MemManage_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 BusFault_Handler(void)
 {
-  register_dump.Bus_Fault_Address=*(uint32_t *)0xe000ed38;
-  register_dump.Bus_Fault_Status =*(uint8_t *) 0xe000ed29;
+  // Naked: no C code allowed here - BFAR and BFSR are captured in
+  // analyze_fault_stack() into register_dump.Bus_Fault_Address and
+  // register_dump.Bus_Fault_Status.
 	// bus fault status:
 	// 0x92 stacking error address valid
 	// 0x80 Bus_Fault_Address valid
@@ -253,6 +259,7 @@ BusFault_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler4_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler4_address_const: .word analyze_fault_stack  \n"
   );
 }
@@ -262,9 +269,11 @@ BusFault_Handler(void)
  * @param  None
  * @retval None
  */
-void __attribute__(( naked )) UsageFault_Handler(void)
+__attribute__((naked)) void
+UsageFault_Handler(void)
 {
-  register_dump.Usage_Fault_Status_Register = * (uint16_t *)0xe000ed2a;
+  // Naked: no C code allowed here - UFSR is captured in analyze_fault_stack()
+  // into register_dump.Usage_Fault_Status_Register.
   __asm volatile
   (
       " mov r5, #3                                                     \n"
@@ -275,6 +284,7 @@ void __attribute__(( naked )) UsageFault_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler3u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler3u_address_const: .word analyze_fault_stack	       \n"
   );
 }
@@ -309,7 +319,8 @@ vApplicationMallocFailedHook(void)
 /**
  * @brief  This function handles FreeRTOS's out of memory exception.
  */
-void illegal_interrupt_vector_hook(void)
+__attribute__((naked)) void
+illegal_interrupt_vector_hook(void) // reached via "b" from Default_Handler: LR still holds EXC_RETURN
 {
   __asm volatile
   (
@@ -321,6 +332,7 @@ void illegal_interrupt_vector_hook(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler4u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler4u_address_const: .word analyze_fault_stack	       \n"
   );
 }
