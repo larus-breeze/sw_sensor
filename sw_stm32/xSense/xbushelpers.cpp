@@ -105,13 +105,13 @@ namespace Xbus
 	{
 		if (payloadLength < 255)
 		{
-			xbusMessage[OFFSET_TO_LEN] = payloadLength & 0xff;
+			xbusMessage[OFFSET_TO_LEN] = (uint8_t)( payloadLength & 0xff);
 		}
 		else
 		{
 			xbusMessage[OFFSET_TO_LEN] = LENGTH_EXTENDER_BYTE;
-			xbusMessage[OFFSET_TO_LEN + 1] = (payloadLength >> 8) & 0xff;
-			xbusMessage[OFFSET_TO_LEN + 2] = payloadLength & 0xff;
+			xbusMessage[OFFSET_TO_LEN + 1] = (uint8_t)( (payloadLength >> 8) & 0xff);
+			xbusMessage[OFFSET_TO_LEN + 2] = (uint8_t)( payloadLength & 0xff);
 		}
 	}
 
@@ -162,7 +162,7 @@ namespace Xbus
 	{
 		int nBytes = getRawLength(xbusMessage);
 		uint8_t checksum = 0;
-		updateChecksum(&xbusMessage[1], nBytes-2, checksum);
+		updateChecksum(&xbusMessage[1], (uint16_t)(nBytes-2), checksum);
 		xbusMessage[nBytes-1] = (checksum & 0xff);
 	}
 
