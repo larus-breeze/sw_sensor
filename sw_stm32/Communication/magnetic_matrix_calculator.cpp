@@ -7,8 +7,8 @@
 #include "compass_calibrator_3D.h"
 #include "magnetic_matrix_calculator.h"
 #include "signal_flight_event.h"
+#include "common.h"
 
-#define MAG_CALC_DATA_SIZE 8192
 magnetic_calculation_data_t __attribute__((section(".mag_calc_data"))) temporary_mag_calculation_data;
 compass_calibrator_3D_t __attribute__((section(".mag_calc_data"))) compass_calibrator_3D( temporary_mag_calculation_data);
 compass_calibrator_3D_t __attribute__((section(".mag_calc_data"))) external_compass_calibrator_3D( temporary_mag_calculation_data);

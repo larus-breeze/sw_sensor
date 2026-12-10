@@ -58,6 +58,9 @@ _Privileged_Data_Region_Size = 256;
    (Core/Inc/common.h). Raised from 0x8000 to 0x10000: common_data content
    grew past the old 32 KB region with the WLAN-link feature. */
 PROVIDE( _Common_Data_Region_Size = 0x10000);
+/* Must be a power of two - size of the .mag_calc_data MPU region
+   (MAG_CALC_DATA_SIZE in Core/Inc/common.h), checked by an ASSERT below. */
+_Mag_Calc_Data_Region_Size = 0x2000;
 
 /* Sections */
 SECTIONS
@@ -171,7 +174,7 @@ SECTIONS
 
 	/* .mag_calc_data needs the same MPU power-of-two alignment - placed
 	   here, right after __common_data_end__, so it's zero-cost too. */
-	. = ALIGN(8192);
+	. = ALIGN( _Mag_Calc_Data_Region_Size );
 	__mag_calc_data_start__ = . ;
 	KEEP(*(.mag_calc_data))
 	KEEP(*(.mag_calc_data*))
@@ -184,6 +187,9 @@ SECTIONS
     _edata = .;        /* define a global symbol at data end */
 
   } >RAM AT> FLASH
+
+  ASSERT( __mag_calc_data_end__ - __mag_calc_data_start__ <= _Mag_Calc_Data_Region_Size,
+          "ERROR: .mag_calc_data overflows its MPU region (_Mag_Calc_Data_Region_Size)")
 
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);

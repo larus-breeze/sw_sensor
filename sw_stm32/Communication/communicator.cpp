@@ -475,7 +475,7 @@ static ROM TaskParameters_t p =
     {
       { COMMON_BLOCK, COMMON_SIZE,  portMPU_REGION_READ_WRITE },
       { (void *)0x080C0000, 0x00040000, portMPU_REGION_READ_WRITE}, // EEPROM
-      { &temporary_mag_calculation_data, 8192, portMPU_REGION_READ_WRITE}
+      { &temporary_mag_calculation_data, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE}
     }
   };
 
