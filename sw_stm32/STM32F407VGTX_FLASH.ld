@@ -112,13 +112,16 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .ARM.extab   : { 
+  /* (READONLY): these flash sections carry the writable flag from the
+     compiler; without it ld merges them with .text into one RWX LOAD
+     segment and warns "LOAD segment with RWX permissions". */
+  .ARM.extab (READONLY) : {
     . = ALIGN(4);
     *(.ARM.extab* .gnu.linkonce.armextab.*)
     . = ALIGN(4);
   } >FLASH
   
-  .ARM : {
+  .ARM (READONLY) : {
     . = ALIGN(4);
     __exidx_start = .;
     *(.ARM.exidx*)
@@ -126,7 +129,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .preinit_array     :
+  .preinit_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__preinit_array_start = .);
@@ -135,7 +138,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
   
-  .init_array :
+  .init_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__init_array_start = .);
@@ -145,7 +148,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
   
-  .fini_array :
+  .fini_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__fini_array_start = .);
