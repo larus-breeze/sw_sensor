@@ -264,6 +264,10 @@ communicator_runnable (void*)
       supplementary_data.supply_voltage = supply_voltage;
       flex_file.append_record ( SUPPLEMENTARY_DATA, supplementary_data);
 
+      new_input.type = SUPPLEMENTARY_DATA;
+      new_input.data = &supplementary_data;
+      organizer.on_new_information( new_input);
+
       bool fresh_GNSS_epoch = false;
       if ( GNSS_new_data_ready.test_and_reset()) // a buffer arrived from the GNSS receiver
 	{
