@@ -236,6 +236,10 @@ void CAN_listener_task_runnable (void*)
 //		perform_after_landing_actions.set(); // todo patch
 		break;
 
+	      case CMD_TEST_FUNCTION: // simulate a landing: store calibrations, close the log file
+		communicator_command_queue.send (SIMULATE_LANDING, 1);
+		break;
+
 	      default: // try to interpret the command as "set" or "get" value
 		{
 		  // config parameter range check
