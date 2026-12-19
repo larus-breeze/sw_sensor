@@ -215,6 +215,7 @@ communicator_runnable (void*)
   unsigned synchronizer_10Hz = 10; 	// re-sampling 100Hz -> 10Hz
   unsigned GNSS_watchdog = 0;		// monitor incoming GNSS data rate
   unsigned GNSS_LED_count = 0;		// maintain GNSS LED
+  D_GNSS_coordinates_t coordinates_used = D_GNSS_coordinates_t(); // logged GNSS epoch
   GNSS_noise_t GNSS_noise_used = GNSS_noise_t();	// logged as GNSS_ACC: what the AHRS got
 #if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
   D_GNSS_accuracy_t D_GNSS_accuracy_used = D_GNSS_accuracy_t();
@@ -267,11 +268,14 @@ communicator_runnable (void*)
 	  new_GNSS_data_received.set();
 	  update_system_state_set (GNSS_AVAILABLE);
 
-	  new_input.type = GNSS_DATA;
+	  // the organizer takes every GNSS epoch as D_GNSS_DATA (GNSS_DATA is ignored there),
+	  // the sensor_data_analyzer replays GNSS_DATA records the same way
+	  new_input.type = D_GNSS_DATA;
 	  new_input.data = &coordinates;
 
 	  bool success = GNSS_data_guard.lock( 2);
 	  ASSERT( success);
+	  coordinates_used = coordinates; // logged below: exactly the epoch the algorithms got
 	  GNSS_noise_used = GNSS.get_noise();
 #if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
 	  D_GNSS_accuracy_used = accuracy;
@@ -428,12 +432,12 @@ communicator_runnable (void*)
 	      flex_file.append_record (
 		  GNSS_ACC, (uint32_t*) &GNSS_noise_used, sizeof(GNSS_noise_t) / sizeof(uint32_t));
 
-	      switch (coordinates.sat_fix_type & 0x03)
+	      switch (coordinates_used.sat_fix_type & 0x03)
 		{
 		case SAT_FIX:
 		default:
 		  flex_file.append_record (
-		      GNSS_DATA, (uint32_t*) &coordinates,  sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
+		      GNSS_DATA, (uint32_t*) &coordinates_used,  sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		case SAT_FIX | SAT_HEADING:
 #if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
@@ -441,11 +445,11 @@ communicator_runnable (void*)
 		      D_GNSS_ACC, (uint32_t*) &D_GNSS_accuracy_used, sizeof(D_GNSS_accuracy_t) / sizeof(uint32_t));
 #endif
 		  flex_file.append_record (
-		      D_GNSS_DATA, (uint32_t*) &coordinates, sizeof(D_GNSS_coordinates_t) / sizeof(uint32_t));
+		      D_GNSS_DATA, (uint32_t*) &coordinates_used, sizeof(D_GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		case SAT_FIX_NONE: // need to log the GNSS status like number of visible satellites etc
 		  flex_file.append_record (
-		      GNSS_DATA, (uint32_t*) &coordinates,   sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
+		      GNSS_DATA, (uint32_t*) &coordinates_used,   sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		}
 	    }
