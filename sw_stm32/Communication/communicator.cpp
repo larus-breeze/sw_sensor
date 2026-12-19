@@ -427,7 +427,9 @@ communicator_runnable (void*)
 		  flex_file.append_record (
 		      D_GNSS_DATA, (uint32_t*) &coordinates, sizeof(D_GNSS_coordinates_t) / sizeof(uint32_t));
 
-#if SUPPORT_D_GNSS_ACCURACY
+#if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
+		  // COMMON: plain .data is outside the MPU regions of this unprivileged task
+		  static COMMON unsigned D_GNSS_ACC_count = 10; // log the accuracy with every 10th D-GNSS record
 		  --D_GNSS_ACC_count;
 		  if( D_GNSS_ACC_count == 0)
 		    {

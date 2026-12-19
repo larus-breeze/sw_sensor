@@ -82,9 +82,7 @@ void GNSS_data_lock( unsigned lock_it)
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo, D_GNSS_accuracy_t &acc) :
 		coordinates( coo),
 		noise(),
-		accuracy( acc),
-		fix_type(FIX_none),
-		num_SV(0)
+		accuracy( acc)
 	{}
 #else
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo) :
@@ -208,12 +206,12 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 	coordinates.relPosNED[DOWN] = SCALE_MM * (float)(p.relPosD);
 
 #if SUPPORT_D_GNSS_ACCURACY
-	decimate( accuracy.relPosAccN, p.accN * SCALE_MM);
-	decimate( accuracy.relPosAccE, p.accE * SCALE_MM);
-	decimate( accuracy.relPosAccD, p.accD * SCALE_MM);
-	decimate( accuracy.relPosAccLen, p.acc_len * SCALE_MM);
-	decimate( accuracy.relPosHeadingAcc, p.acc_heading * 1e-5f);
-	decimate( accuracy.relPosLength, p.relPoslength * SCALE_MM);
+	accuracy.relPosAccN = SCALE_MM * (float)(p.accN);
+	accuracy.relPosAccE = SCALE_MM * (float)(p.accE);
+	accuracy.relPosAccD = SCALE_MM * (float)(p.accD);
+	accuracy.relPosAccLen = SCALE_MM * (float)(p.acc_len);
+	accuracy.relPosHeadingAcc = (float)(p.acc_heading) * 1.745329252e-7f; // 1e-5 deg -> rad
+	accuracy.relPosLength = SCALE_MM * (float)(p.relPoslength);
 #endif
 
 	// heading only together with a usable position fix:
@@ -263,12 +261,12 @@ GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 	coordinates.relPosNED[DOWN] =0.01f*(float)(p.relPosD) + 0.0001f * (float)(p.relPosHP_D);
 
 #if SUPPORT_D_GNSS_ACCURACY
-	decimate( accuracy.relPosAccN, p.accN * 0.0001f);
-	decimate( accuracy.relPosAccE, p.accE * 0.0001f);
-	decimate( accuracy.relPosAccD, p.accD * 0.0001f);
-	decimate( accuracy.relPosAccLen, p.acc_len * 0.0001f);
-	decimate( accuracy.relPosHeadingAcc, p.acc_heading * 1e-5f);
-	decimate( accuracy.relPosLength, p.relPoslength * 0.01f);
+	accuracy.relPosAccN = 0.0001f * (float)(p.accN);
+	accuracy.relPosAccE = 0.0001f * (float)(p.accE);
+	accuracy.relPosAccD = 0.0001f * (float)(p.accD);
+	accuracy.relPosAccLen = 0.0001f * (float)(p.acc_len);
+	accuracy.relPosHeadingAcc = (float)(p.acc_heading) * 1.745329252e-7f; // 1e-5 deg -> rad
+	accuracy.relPosLength = 0.01f * (float)(p.relPoslength) + 0.0001f * (float)(p.relPosHP_len);
 #endif
 
 	// 0x337 on f9pf9h if OK; 0x137 on f9p f9h if OK

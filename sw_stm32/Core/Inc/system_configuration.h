@@ -119,6 +119,9 @@
 #define TRACE_ISR			0
 #define INJECT_ERROR_NUMBER		0
 
+#define SUPPORT_D_GNSS_ACCURACY		1 // D-GNSS accuracy data, CAN IDs 0x146 .. 0x149 (doc_larus gps.md)
+#define LOG_D_GNSS_ACCURACY		0 // log the D-GNSS accuracy as D_GNSS_ACC record (needs SUPPORT_D_GNSS_ACCURACY)
+
 void GNSS_data_lock( unsigned x);
 #define ACQUIRE_GNSS_DATA_GUARD() GNSS_data_lock(1);
 #define RELEASE_GNSS_DATA_GUARD() GNSS_data_lock(0);
