@@ -67,6 +67,37 @@ static bool PVT_solution_usable( const uBlox_pvt & pvt)
       && ( pvt.vAcc <= PVT_MAX_VACC_MM);
 }
 
+#define PVT_VALID_DATE_TIME	0x03	//!< valid bit 0: validDate, bit 1: validTime
+#define MS_PER_WEEK		604800000
+
+//! UTC milliseconds since Sunday 00:00 UTC (0 .. MS_PER_WEEK-1), -1 if the date is implausible.
+//! The time base for all logged timestamps: it fits into int32_t,
+//! the day of the month (formerly used) overflows it after day 24.
+static int32_t UTC_time_of_week_ms( const uBlox_pvt & pvt)
+{
+  if( pvt.year < 2000 || pvt.month < 1 || pvt.month > 12 || pvt.day < 1 || pvt.day > 31
+      || pvt.hour < 0 || pvt.hour > 23 || pvt.minute < 0 || pvt.minute > 59
+      || pvt.second < 0 || pvt.second > 60)
+    return -1;
+
+  // days since 1970-01-01 (proleptic Gregorian calendar, H. Hinnant's days_from_civil)
+  int32_t y = (int32_t)pvt.year - ( pvt.month <= 2 ? 1 : 0);
+  int32_t era = y / 400;
+  int32_t year_of_era = y - era * 400;
+  int32_t m = (int32_t)pvt.month;
+  int32_t day_of_year = (153 * ( m > 2 ? m - 3 : m + 9) + 2) / 5 + (int32_t)pvt.day - 1;
+  int32_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+  int32_t days = era * 146097 + day_of_era - 719468;
+
+  int32_t weekday = (days + 4) % 7; // 1970-01-01 was a Thursday, 0 = Sunday
+
+  int32_t ms = (( weekday * 24 + (int32_t)pvt.hour) * 60 + (int32_t)pvt.minute) * 60 + (int32_t)pvt.second;
+  ms = ms * 1000 + pvt.nano / 1000000;
+  if( ms < 0) // nano is signed
+    ms += MS_PER_WEEK;
+  return ms;
+}
+
 void GNSS_data_lock( unsigned lock_it)
 {
   if( lock_it)
@@ -161,12 +192,10 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 
 	coordinates.nano   = pvt.nano;
 
-	int32_t UTC_TOW = (pvt.day * 24 + pvt.hour) * 3600;
-	UTC_TOW += pvt.minute * 60 + pvt.second;
-	UTC_TOW *= 1000; // -> milliseconds
-	UTC_TOW += pvt.nano / 1000000;
-
-	set_TOW( UTC_TOW + GNSS_PACKET_DELAY_MS);
+	// synchronize the timestamp clock with every PVT epoch (UTC time of week)
+	int32_t UTC_TOW = UTC_time_of_week_ms( pvt);
+	if( ( ( pvt.valid & PVT_VALID_DATE_TIME) == PVT_VALID_DATE_TIME) && ( UTC_TOW >= 0))
+	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS) % MS_PER_WEEK);
 
 	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
 	noise.hAcc = pvt.hAcc * SCALE_MM;
