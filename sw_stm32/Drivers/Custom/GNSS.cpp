@@ -25,6 +25,7 @@
 #include "FreeRTOS_wrapper.h"
 #include "GNSS.h"
 #include "math.h"
+#include <stddef.h>
 #include "main.h"
 #include "common.h"
 #include "AHRS.h"
@@ -40,6 +41,31 @@ COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
 #define DEG_2_METER 111111.111e-7f // (10000 / 90) m / degree on great circle
 #define ANGLE_SCALE (double)1e-7
 #define GNSS_PACKET_DELAY_MS 8
+
+// Plausibility of the NAV-PVT navigation solution.
+// Right after power-on u-blox receivers may report a "3D fix" with gnssFixOK
+// from a placeholder solution (D-KCOM 260804: 4 SVs, pDOP 19.8, height 0.0 m).
+// Any consumer initializing from it (vertical Kalman filter, density metering)
+// starts hundreds of meters off. Accept a solution only if it is really usable.
+#define PVT_GNSS_FIX_OK		0x01	//!< fix_flags bit 0: gnssFixOK
+#define PVT_INVALID_LLH		0x01	//!< flags3 bit 0 (first byte after pDOP): invalidLlh
+#define PVT_MIN_SATELLITES	5	//!< 4 SVs give a solution, but a poor one
+#define PVT_MAX_PDOP		1000	//!< 10.0 in 0.01 units (normal operation ~1)
+#define PVT_MAX_VACC_MM		20000	//!< 20 m vertical accuracy (normal operation 1..5 m)
+
+// UBX NAV-PVT: pDOP at payload offset 76, flags3 at 78 = reserved[0]
+static_assert( offsetof( uBlox_pvt, pDOP) == 76 and offsetof( uBlox_pvt, reserved) == 78,
+	       "uBlox_pvt layout does not match UBX NAV-PVT");
+
+static bool PVT_solution_usable( const uBlox_pvt & pvt)
+{
+  return ( pvt.fix_type == FIX_3d)
+      && ( ( pvt.fix_flags & PVT_GNSS_FIX_OK) != 0)
+      && ( ( pvt.reserved[0] & PVT_INVALID_LLH) == 0)
+      && ( pvt.num_SV >= PVT_MIN_SATELLITES)
+      && ( pvt.pDOP <= PVT_MAX_PDOP)
+      && ( pvt.vAcc <= PVT_MAX_VACC_MM);
+}
 
 void GNSS_data_lock( unsigned lock_it)
 {
@@ -103,14 +129,22 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	FAT_time = ((pvt.year - 1980) << 25) + (pvt.month << 21) + (pvt.day << 16)
 			+ (pvt.hour << 11) + (pvt.minute << 5) + (pvt.second >> 1);
 
+	const bool solution_usable = PVT_solution_usable( pvt);
+
 	GNSS_data_guard.lock();
 
 	coordinates.SATS_number = pvt.num_SV;
-	if( pvt.fix_type == 3) // 3 -> 3D-fix
-	  coordinates.sat_fix_type |= SAT_FIX;
-	else
-	  coordinates.sat_fix_type &= ~SAT_FIX;
+	coordinates.pDOP = pvt.pDOP;
 
+	if( not solution_usable)
+	  {
+	    // invalidate inside the lock: no consumer may ever see the unusable solution as a fix
+	    report_dead_GNSS();
+	    GNSS_data_guard.release();
+	    return GNSS_NO_FIX;
+	  }
+
+	coordinates.sat_fix_type |= SAT_FIX;
 	coordinates.sat_fix_type &= ~CARRIER_SOLUTION_MASK;
 	coordinates.sat_fix_type |= pvt.fix_flags & CARRIER_SOLUTION_MASK; // add the carrier solution bits
 
@@ -118,7 +152,6 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	coordinates.longitude = (double) (pvt.longitude) * ANGLE_SCALE;
 	coordinates.GNSS_MSL_altitude = pvt.height * SCALE_MM;
 	coordinates.geo_sep_dm 	= (pvt.height_ellip - pvt.height) * SCALE_CM;
-	coordinates.pDOP = pvt.pDOP;
 
 	// record new time
 	coordinates.year   = pvt.year % 100;
@@ -147,15 +180,7 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 
 	GNSS_data_guard.release();
 
-	if( (pvt.fix_flags & 1) == 0)
-	  {
-	    report_dead_GNSS();
-	    return GNSS_NO_FIX;
-	  }
-	else
-	  {
-	    return GNSS_HAVE_FIX;
-	  }
+	return GNSS_HAVE_FIX;
 }
 
 GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
@@ -191,7 +216,9 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 	decimate( accuracy.relPosLength, p.relPoslength * SCALE_MM);
 #endif
 
-	if( p.flags & 0x40)
+	// heading only together with a usable position fix:
+	// consumers test (sat_fix_type & 0x03) > 0, a heading bit alone would look like a fix
+	if( ( p.flags & 0x40) and ( coordinates.sat_fix_type & SAT_FIX))
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
@@ -247,7 +274,9 @@ GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 	// 0x337 on f9pf9h if OK; 0x137 on f9p f9h if OK
 	GNSS_Result res = ( (p.flags & 0x1ff) == 0x137) ? GNSS_HAVE_FIX : GNSS_NO_FIX;
 
-	if( res == GNSS_HAVE_FIX) // patch
+	// heading only together with a usable position fix:
+	// consumers test (sat_fix_type & 0x03) > 0, a heading bit alone would look like a fix
+	if( ( res == GNSS_HAVE_FIX) and ( coordinates.sat_fix_type & SAT_FIX)) // patch
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
@@ -312,6 +341,8 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration
   return res;
 }
 
+//! no usable solution: clear fix, heading and carrier bits, altitude, velocity and accuracies.
+//! Call with GNSS_data_guard locked. The GNSS task signals GNSS_new_data_ready after every update.
 void GNSS_type::report_dead_GNSS (void)
 {
   coordinates.velocity[NORTH] 	= ZERO;
@@ -319,7 +350,6 @@ void GNSS_type::report_dead_GNSS (void)
   coordinates.velocity[DOWN]	= ZERO;
   coordinates.GNSS_MSL_altitude	= ZERO;
   coordinates.speed_acc 	= ZERO;
-  coordinates.sat_fix_type	= ZERO;
+  coordinates.sat_fix_type	= SAT_FIX_NONE;
   noise.hAcc = noise.vAcc = noise.heading_acc = ZERO;
-  GNSS_new_data_ready.set();
 }
