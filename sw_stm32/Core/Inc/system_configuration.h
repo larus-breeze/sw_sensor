@@ -37,12 +37,16 @@
 #define ACTIVATE_USB_NMEA		1
 #define CAN_RX_ERROR_REPORT		1
 
+// AHRS selection (lib/NAV_Algorithms/AHRS_ins_vel.h, navigator.h)
+#define INS_VEL_2ND_AHRS		1 // run the INSLIB ins_vel Kalman AHRS
+#define INS_VEL_MAIN_AHRS		1 // ... and use it as main AHRS (AHRS_type keeps running for setup / restart)
+
 #define RUN_GNSS			1
 #define RUN_MTi_1_MODULE 		1
 #define RUN_MS5611_MODULE 		1
 #define RUN_PITOT_MODULE 		1
 
-#define RUN_MICROPHONE			1 // ICS-43434 on I2S3, ENL, see documentation/microphone_ENL.md
+#define RUN_MICROPHONE			0 // ICS-43434 on I2S3, ENL, see documentation/microphone_ENL.md
 
 #define RUN_CAN_TESTER			0
 
@@ -115,6 +119,9 @@
 #define WATCHDOG_STATISTICS 		0
 #define TRACE_ISR			0
 #define INJECT_ERROR_NUMBER		0
+
+#define SUPPORT_D_GNSS_ACCURACY		1 // D-GNSS accuracy data, CAN IDs 0x146 .. 0x149 (doc_larus gps.md)
+#define LOG_D_GNSS_ACCURACY		1 // log the D-GNSS accuracy as D_GNSS_ACC record with every D-GNSS epoch (needs SUPPORT_D_GNSS_ACCURACY)
 
 void GNSS_data_lock( unsigned x);
 #define ACQUIRE_GNSS_DATA_GUARD() GNSS_data_lock(1);

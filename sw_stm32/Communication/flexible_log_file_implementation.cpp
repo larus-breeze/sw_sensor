@@ -5,6 +5,7 @@
 #include "common.h"
 #include "system_configuration.h"
 #include "signal_flight_event.h"
+#include "system_support.h"
 
 bool flexible_log_file_implementation_t::open (char *file_name)
 {
@@ -12,9 +13,14 @@ bool flexible_log_file_implementation_t::open (char *file_name)
   fresult = f_open (&out_file, (const TCHAR*)file_name, FA_CREATE_ALWAYS | FA_WRITE);
   if( fresult == FR_OK)
     {
-      file_is_open = true;
       write_pointer = buffer;
       status = FILLING_LOW;
+
+      // every log file starts with the format version, also the ones opened after a landing
+      uint32_t version = FLEXIBLE_LOG_FILE_FORMAT_VERSION;
+      flexible_log_file_t::append_record( FILE_FORMAT_VERSION, &version, 1, FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+
+      file_is_open = true; // last: from now on the communicator appends its records
       return true;
     }
   return false;
@@ -51,8 +57,7 @@ bool flexible_log_file_implementation_t::flush_buffer( void)
 
 #if MEASURE_WRITE_TIME
   uint64_t time;
-  extern uint64_t getTime_usec(void);
-  #endif
+#endif
 
   unsigned size_bytes = (second_part - buffer) * sizeof( uint32_t);
 

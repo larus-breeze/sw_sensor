@@ -25,25 +25,82 @@
 #include "FreeRTOS_wrapper.h"
 #include "GNSS.h"
 #include "math.h"
+#include <stddef.h>
 #include "main.h"
 #include "common.h"
 #include "AHRS.h"
 #include "system_state.h"
 #include "signal_flight_event.h"
+#include "communicator.h"
 
-COMMON reminder_flag GNSS_new_data_ready;
 COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
-COMMON Mutex GNSS_data_guard;
 
 #define SCALE_MM 0.001f
 #define SCALE_MM_NEG -0.001f
 #define SCALE_CM 0.01f
 #define DEG_2_METER 111111.111e-7f // (10000 / 90) m / degree on great circle
 #define ANGLE_SCALE (double)1e-7
+#define GNSS_PACKET_DELAY_MS 8
 
-void GNSS_data_lock( unsigned function)
+// Plausibility of the NAV-PVT navigation solution.
+// Right after power-on u-blox receivers may report a "3D fix" with gnssFixOK
+// from a placeholder solution (D-KCOM 260804: 4 SVs, pDOP 19.8, height 0.0 m).
+// Any consumer initializing from it (vertical Kalman filter, density metering)
+// starts hundreds of meters off. Accept a solution only if it is really usable.
+#define PVT_GNSS_FIX_OK		0x01	//!< fix_flags bit 0: gnssFixOK
+#define PVT_INVALID_LLH		0x01	//!< flags3 bit 0 (first byte after pDOP): invalidLlh
+#define PVT_MIN_SATELLITES	5	//!< 4 SVs give a solution, but a poor one
+#define PVT_MAX_PDOP		1000	//!< 10.0 in 0.01 units (normal operation ~1)
+#define PVT_MAX_VACC_MM		20000	//!< 20 m vertical accuracy (normal operation 1..5 m)
+
+// UBX NAV-PVT: pDOP at payload offset 76, flags3 at 78 = reserved[0]
+static_assert( offsetof( uBlox_pvt, pDOP) == 76 and offsetof( uBlox_pvt, reserved) == 78,
+	       "uBlox_pvt layout does not match UBX NAV-PVT");
+
+static bool PVT_solution_usable( const uBlox_pvt & pvt)
 {
-  if( function)
+  return ( pvt.fix_type == FIX_3d)
+      && ( ( pvt.fix_flags & PVT_GNSS_FIX_OK) != 0)
+      && ( ( pvt.reserved[0] & PVT_INVALID_LLH) == 0)
+      && ( pvt.num_SV >= PVT_MIN_SATELLITES)
+      && ( pvt.pDOP <= PVT_MAX_PDOP)
+      && ( pvt.vAcc <= PVT_MAX_VACC_MM);
+}
+
+#define PVT_VALID_DATE_TIME	0x03	//!< valid bit 0: validDate, bit 1: validTime
+#define MS_PER_WEEK		604800000
+
+//! UTC milliseconds since Sunday 00:00 UTC (0 .. MS_PER_WEEK-1), -1 if the date is implausible.
+//! The time base for all logged timestamps: it fits into int32_t,
+//! the day of the month (formerly used) overflows it after day 24.
+static int32_t UTC_time_of_week_ms( const uBlox_pvt & pvt)
+{
+  if( pvt.year < 2000 || pvt.month < 1 || pvt.month > 12 || pvt.day < 1 || pvt.day > 31
+      || pvt.hour < 0 || pvt.hour > 23 || pvt.minute < 0 || pvt.minute > 59
+      || pvt.second < 0 || pvt.second > 60)
+    return -1;
+
+  // days since 1970-01-01 (proleptic Gregorian calendar, H. Hinnant's days_from_civil)
+  int32_t y = (int32_t)pvt.year - ( pvt.month <= 2 ? 1 : 0);
+  int32_t era = y / 400;
+  int32_t year_of_era = y - era * 400;
+  int32_t m = (int32_t)pvt.month;
+  int32_t day_of_year = (153 * ( m > 2 ? m - 3 : m + 9) + 2) / 5 + (int32_t)pvt.day - 1;
+  int32_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+  int32_t days = era * 146097 + day_of_era - 719468;
+
+  int32_t weekday = (days + 4) % 7; // 1970-01-01 was a Thursday, 0 = Sunday
+
+  int32_t ms = (( weekday * 24 + (int32_t)pvt.hour) * 60 + (int32_t)pvt.minute) * 60 + (int32_t)pvt.second;
+  ms = ms * 1000 + pvt.nano / 1000000;
+  if( ms < 0) // nano is signed
+    ms += MS_PER_WEEK;
+  return ms;
+}
+
+void GNSS_data_lock( unsigned lock_it)
+{
+  if( lock_it)
     {
       bool success = GNSS_data_guard.lock(2);
       ASSERT( success);
@@ -55,13 +112,13 @@ void GNSS_data_lock( unsigned function)
 #if SUPPORT_D_GNSS_ACCURACY
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo, D_GNSS_accuracy_t &acc) :
 		coordinates( coo),
-		accuracy( acc),
-		fix_type(FIX_none),
-		num_SV(0)
+		noise(),
+		accuracy( acc)
 	{}
 #else
 GNSS_type::GNSS_type( D_GNSS_coordinates_t & coo) :
-		coordinates( coo)
+		coordinates( coo),
+		noise()
 	{}
 #endif
 
@@ -91,26 +148,39 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	while( count --)
 	  *to++ = *from++;
 
+	// tune our timestamp mechanism
+	// the timestamp of this data packet has been set in the past.
+	// we compare this old timestamp to the present time.
+	// GNSS_PACKET_DELAY_MS reflects the estimated propagation time
+	// of the data to arrive here.
+
 	/* Pack date and time into a DWORD variable */
 	FAT_time = ((pvt.year - 1980) << 25) + (pvt.month << 21) + (pvt.day << 16)
 			+ (pvt.hour << 11) + (pvt.minute << 5) + (pvt.second >> 1);
 
+	const bool solution_usable = PVT_solution_usable( pvt);
+
 	GNSS_data_guard.lock();
 
 	coordinates.SATS_number = pvt.num_SV;
-	if( pvt.fix_type == 3) // 3 -> 3D-fix
-	  coordinates.sat_fix_type |= SAT_FIX;
-	else
-	  coordinates.sat_fix_type &= ~SAT_FIX;
+	coordinates.pDOP = pvt.pDOP;
 
+	if( not solution_usable)
+	  {
+	    // invalidate inside the lock: no consumer may ever see the unusable solution as a fix
+	    report_dead_GNSS();
+	    GNSS_data_guard.release();
+	    return GNSS_NO_FIX;
+	  }
+
+	coordinates.sat_fix_type |= SAT_FIX;
 	coordinates.sat_fix_type &= ~CARRIER_SOLUTION_MASK;
 	coordinates.sat_fix_type |= pvt.fix_flags & CARRIER_SOLUTION_MASK; // add the carrier solution bits
 
 	coordinates.latitude = (double) (pvt.latitude) * ANGLE_SCALE;
 	coordinates.longitude = (double) (pvt.longitude) * ANGLE_SCALE;
-	coordinates.GNSS_MSL_altitude = (double)(pvt.height) * SCALE_MM;
+	coordinates.GNSS_MSL_altitude = pvt.height * SCALE_MM;
 	coordinates.geo_sep_dm 	= (pvt.height_ellip - pvt.height) * SCALE_CM;
-	coordinates.pDOP = pvt.pDOP;
 
 	// record new time
 	coordinates.year   = pvt.year % 100;
@@ -121,23 +191,23 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	coordinates.second = pvt.second;
 
 	coordinates.nano   = pvt.nano;
-	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
 
-	GNSS_data_guard.release();
+	// synchronize the timestamp clock with every PVT epoch (UTC time of week)
+	int32_t UTC_TOW = UTC_time_of_week_ms( pvt);
+	if( ( ( pvt.valid & PVT_VALID_DATE_TIME) == PVT_VALID_DATE_TIME) && ( UTC_TOW >= 0))
+	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS) % MS_PER_WEEK);
+
+	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
+	noise.hAcc = pvt.hAcc * SCALE_MM;
+	noise.vAcc = pvt.vAcc * SCALE_MM;
 
 	coordinates.velocity[NORTH] = pvt.speed[NORTH] * SCALE_MM;
 	coordinates.velocity[EAST]  = pvt.speed[EAST]  * SCALE_MM;
 	coordinates.velocity[DOWN]  = pvt.speed[DOWN]  * SCALE_MM;
 
-	if( (pvt.fix_flags & 1) == 0)
-	  {
-	    report_dead_GNSS();
-	    return GNSS_NO_FIX;
-	  }
-	else
-	  {
-	    return GNSS_HAVE_FIX;
-	  }
+	GNSS_data_guard.release();
+
+	return GNSS_HAVE_FIX;
 }
 
 GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
@@ -165,23 +235,27 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 	coordinates.relPosNED[DOWN] = SCALE_MM * (float)(p.relPosD);
 
 #if SUPPORT_D_GNSS_ACCURACY
-	decimate( accuracy.relPosAccN, p.accN * SCALE_MM);
-	decimate( accuracy.relPosAccE, p.accE * SCALE_MM);
-	decimate( accuracy.relPosAccD, p.accD * SCALE_MM);
-	decimate( accuracy.relPosAccLen, p.acc_len * SCALE_MM);
-	decimate( accuracy.relPosHeadingAcc, p.acc_heading * 1e-5f);
-	decimate( accuracy.relPosLength, p.relPoslength * SCALE_MM);
+	accuracy.relPosAccN = SCALE_MM * (float)(p.accN);
+	accuracy.relPosAccE = SCALE_MM * (float)(p.accE);
+	accuracy.relPosAccD = SCALE_MM * (float)(p.accD);
+	accuracy.relPosAccLen = SCALE_MM * (float)(p.acc_len);
+	accuracy.relPosHeadingAcc = (float)(p.acc_heading) * 1.745329252e-7f; // 1e-5 deg -> rad
+	accuracy.relPosLength = SCALE_MM * (float)(p.relPoslength);
 #endif
 
-	if( p.flags & 0x40)
+	// heading only together with a usable position fix:
+	// consumers test (sat_fix_type & 0x03) > 0, a heading bit alone would look like a fix
+	if( ( p.flags & 0x40) and ( coordinates.sat_fix_type & SAT_FIX))
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
+	    noise.heading_acc = (float)(p.acc_heading) * 1.745329252e-7f;
 	    coordinates.sat_fix_type |= SAT_HEADING;
 	  }
 	else
 	  {
 	    coordinates.relPosHeading = 0.0f;
+	    noise.heading_acc = 0.0f;
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	  }
 
@@ -216,26 +290,30 @@ GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 	coordinates.relPosNED[DOWN] =0.01f*(float)(p.relPosD) + 0.0001f * (float)(p.relPosHP_D);
 
 #if SUPPORT_D_GNSS_ACCURACY
-	decimate( accuracy.relPosAccN, p.accN * 0.0001f);
-	decimate( accuracy.relPosAccE, p.accE * 0.0001f);
-	decimate( accuracy.relPosAccD, p.accD * 0.0001f);
-	decimate( accuracy.relPosAccLen, p.acc_len * 0.0001f);
-	decimate( accuracy.relPosHeadingAcc, p.acc_heading * 1e-5f);
-	decimate( accuracy.relPosLength, p.relPoslength * 0.01f);
+	accuracy.relPosAccN = 0.0001f * (float)(p.accN);
+	accuracy.relPosAccE = 0.0001f * (float)(p.accE);
+	accuracy.relPosAccD = 0.0001f * (float)(p.accD);
+	accuracy.relPosAccLen = 0.0001f * (float)(p.acc_len);
+	accuracy.relPosHeadingAcc = (float)(p.acc_heading) * 1.745329252e-7f; // 1e-5 deg -> rad
+	accuracy.relPosLength = 0.01f * (float)(p.relPoslength) + 0.0001f * (float)(p.relPosHP_len);
 #endif
 
 	// 0x337 on f9pf9h if OK; 0x137 on f9p f9h if OK
 	GNSS_Result res = ( (p.flags & 0x1ff) == 0x137) ? GNSS_HAVE_FIX : GNSS_NO_FIX;
 
-	if( res == GNSS_HAVE_FIX) // patch
+	// heading only together with a usable position fix:
+	// consumers test (sat_fix_type & 0x03) > 0, a heading bit alone would look like a fix
+	if( ( res == GNSS_HAVE_FIX) and ( coordinates.sat_fix_type & SAT_FIX)) // patch
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;
+	    noise.heading_acc = (float)(p.acc_heading) * 1.745329252e-7f;
 	    coordinates.sat_fix_type |= SAT_HEADING;
 	  }
 	else
 	  {
 	    coordinates.relPosHeading = 0.0f;
+	    noise.heading_acc = 0.0f;
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	  }
 
@@ -244,7 +322,7 @@ GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 	return res;
 }
 
-GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configration_t gnss)
+GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration_t gnss)
 {
   GNSS_Result res;
 
@@ -290,6 +368,8 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configration_
   return res;
 }
 
+//! no usable solution: clear fix, heading and carrier bits, altitude, velocity and accuracies.
+//! Call with GNSS_data_guard locked. The GNSS task signals GNSS_new_data_ready after every update.
 void GNSS_type::report_dead_GNSS (void)
 {
   coordinates.velocity[NORTH] 	= ZERO;
@@ -297,6 +377,6 @@ void GNSS_type::report_dead_GNSS (void)
   coordinates.velocity[DOWN]	= ZERO;
   coordinates.GNSS_MSL_altitude	= ZERO;
   coordinates.speed_acc 	= ZERO;
-  coordinates.sat_fix_type	= ZERO;
-  GNSS_new_data_ready.set();
+  coordinates.sat_fix_type	= SAT_FIX_NONE;
+  noise.hAcc = noise.vAcc = noise.heading_acc = ZERO;
 }

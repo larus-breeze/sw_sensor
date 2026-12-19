@@ -40,19 +40,38 @@
 #include "EEPROM_data_file_implementation.h"
 #include "communicator.h"
 #include "flexible_log_file_implementation.h"
+#include "system_support.h"
+#include <new>
 #include "microphone_driver.h"
 
 COMMON D_GNSS_coordinates_t coordinates;
+
+// The organizer (with navigator and both AHRS filters, ~6.4 KB) is too big
+// for the COM task stack: keep it in COMMON memory, constructed in place by
+// communicator_runnable(). Not a function-local static: its guard variable
+// would end up in .bss, outside the MPU regions of this unprivileged task.
+static COMMON __attribute__((aligned(alignof(organizer_t))))
+  uint8_t organizer_memory[sizeof(organizer_t)];
 #if SUPPORT_D_GNSS_ACCURACY
 COMMON D_GNSS_accuracy_t accuracy;
 #endif
+
 COMMON measurement_data_t observations;
-COMMON float3vector external_magnetometer;
+COMMON Queue < magnetometer_data_timed_t> external_magnetometer_data_Q( 2,"MAG");
+COMMON Queue <imu_data_timed_t> imu_data_Q(2,"IMU");
+COMMON Queue <value_and_timestamp_t> static_pressure_Q(2,"P_STAT");
+COMMON reminder_flag GNSS_new_data_ready;
+COMMON Mutex GNSS_data_guard((char *)"GNSS_GRD");
+
 COMMON state_vector_t state_vector;
+COMMON float32_t supply_voltage;
+COMMON float32_t pitot_pressure;
+COMMON float32_t sensor_temperature;
 
 extern "C" void sync_logger (void);
 
 COMMON Semaphore setup_file_handling_completed(1,0,(char *)"SETUP");
+COMMON int32_t clock_TOW_offset;
 
 COMMON Queue <uint32_t> flight_event_queue(3);
 void signal_logger_event( uint32_t event)
@@ -66,7 +85,7 @@ COMMON GNSS_type GNSS ( coordinates, accuracy);
 COMMON GNSS_type GNSS ( coordinates);
 #endif
 
-COMMON Queue < communicator_command_t> communicator_command_queue(2);
+COMMON Queue < communicator_command_t> communicator_command_queue(2,"CMD");
 
 extern RestrictedTask NMEA_task;
 extern RestrictedTask communicator_task;
@@ -116,24 +135,23 @@ static ROM TaskParameters_t usart_3_task_param =
     }
   };
 
-uint64_t getTime_usec(void);
-
 void
 communicator_runnable (void*)
 {
-  bool have_first_GNSS_fix = false;
+  imu_data_timed_t imu_data;
+  input_data_t new_input;
+  value_and_timestamp_t new_data;
 
   // wait until configuration file read if one is given
   setup_file_handling_completed.wait ();
 
   report_horizon_avalability();
 
-  organizer_t organizer;
-  organizer.initialize_before_measurement ();
+  organizer_t &organizer = * new( organizer_memory) organizer_t( coordinates, observations);
+  organizer.initialize_before_measurement();
 
-  GNSS_configration_t GNSS_configuration =
-      (GNSS_configration_t) round ( configuration (GNSS_CONFIGURATION));
-  organizer.set_GNSS_type (GNSS_configuration); // required for speed accuracy monitoring limit value
+  GNSS_configuration_t GNSS_configuration =
+      (GNSS_configuration_t) round ( configuration (GNSS_CONFIGURATION));
 
   switch (GNSS_configuration)
     {
@@ -170,16 +188,25 @@ communicator_runnable (void*)
     }
 
   for (int i = 0; i < 100; ++i) // wait 1 s until measurement stable
-    notify_take (true);
+    {
+      (void) imu_data_Q.receive(imu_data, 15);
+      while( static_pressure_Q.receive( new_data, 0)) // flush
+	  ;
+    }
+
+  observations.acc  = imu_data.acc;
+  observations.gyro = imu_data.gyro;
+  observations.mag  = imu_data.mag;
 
   GNSS.clear_sat_fix_type ();
   (void)GNSS_new_data_ready.test_and_reset();
 
+  write_configuration_data_now.set(); // initial logging of setup / hw / sw etc.
+  // the FILE_FORMAT_VERSION record is written by flex_file.open() into every log file
+
   // the construction-process may be very slow and shall not wake the watchdog
   // now we can switch to our original priority
   communicator_task.set_priority ( COMMUNICATOR_PRIORITY); // lift priority
-
-  organizer.initialize_after_first_measurement (coordinates, observations);
 
   NMEA_task.resume ();
   CAN_task.resume ();
@@ -187,32 +214,79 @@ communicator_runnable (void*)
   unsigned synchronizer_10Hz = 10; 	// re-sampling 100Hz -> 10Hz
   unsigned GNSS_watchdog = 0;		// monitor incoming GNSS data rate
   unsigned GNSS_LED_count = 0;		// maintain GNSS LED
+  D_GNSS_coordinates_t coordinates_used = D_GNSS_coordinates_t(); // logged GNSS epoch
+  GNSS_noise_t GNSS_noise_used = GNSS_noise_t();	// logged as GNSS_ACC: what the AHRS got
+#if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
+  D_GNSS_accuracy_t D_GNSS_accuracy_used = D_GNSS_accuracy_t();
+#endif
   unsigned old_system_state = 0; 	// trigger on system state changes
   reminder_flag new_GNSS_data_received;
 
   // this is the MAIN data acquisition and processing loop **********************************************
   while (true)
     {
-      notify_take (true); // wait for synchronization by IMU @ 100 Hz
+      // wait for DAQ synchronization from IMU
+      bool result = imu_data_Q.receive( imu_data, 15);
+      ASSERT( result); // we depend on this timing mechanism !
+
+      new_input.type = IMU_DATA;
+      new_input.data = &imu_data;
+      organizer.on_new_information( new_input);
+      flex_file.append_record ( IMU_DATA, imu_data); // this is used to trigger the 100Hz computations
+
+      observations.acc  = imu_data.acc; // todo fixme IMU data again
+      observations.gyro = imu_data.gyro;
+      observations.mag  = imu_data.mag;
+
+      while(  static_pressure_Q.receive( new_data, 0))
+	{
+	  observations.static_pressure = new_data.value; // get newest ...
+	  observations.pitot_pressure = pitot_pressure;
+
+	  pressure_data_timed_t pressures;
+	  pressures.absolute_pressure = new_data.value;
+	  pressures.dynamic_pressure = pitot_pressure;
+	  pressures.timestamp = new_data.timestamp;
+	  flex_file.append_record ( PRESSURE_DATA, pressures);
+
+	  new_input.type = PRESSURE_DATA;
+	  new_input.data = &pressures;
+	  organizer.on_new_information( new_input);
+	}
+
+      // pick these values from the global variables
+      observations.supply_voltage = supply_voltage;
+      observations.static_sensor_temperature = sensor_temperature;
+      supplementary_data_t supplementary_data;
+      supplementary_data.sensor_temperature = sensor_temperature;
+      supplementary_data.supply_voltage = supply_voltage;
+      flex_file.append_record ( SUPPLEMENTARY_DATA, supplementary_data);
 
       if ( GNSS_new_data_ready.test_and_reset()) // triggered after 75ms or 100ms, GNSS-dependent
 	{
 	  new_GNSS_data_received.set();
 	  update_system_state_set (GNSS_AVAILABLE);
 
-	  organizer.update_GNSS_data (coordinates);
+	  // the organizer takes every GNSS epoch as D_GNSS_DATA (GNSS_DATA is ignored there),
+	  // the sensor_data_analyzer replays GNSS_DATA records the same way
+	  new_input.type = D_GNSS_DATA;
+	  new_input.data = &coordinates;
+
+	  bool success = GNSS_data_guard.lock( 2);
+	  ASSERT( success);
+	  coordinates_used = coordinates; // logged below: exactly the epoch the algorithms got
+	  GNSS_noise_used = GNSS.get_noise();
+#if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
+	  D_GNSS_accuracy_used = accuracy;
+#endif
+	  organizer.update_GNSS_noise( GNSS_noise_used);
+	  organizer.on_new_information( new_input);
+	  GNSS_data_guard.release();
 
 	  if (GNSS_configuration > GNSS_M9N)
 	    update_system_state_set (D_GNSS_AVAILABLE);
 
-	  if ((have_first_GNSS_fix == false)
-	      && ((coordinates.sat_fix_type & 0x03) != SAT_FIX_NONE))
-	    {
-	      have_first_GNSS_fix = true;
-	      organizer.update_magnetic_induction_data (coordinates.latitude,
-							coordinates.longitude);
-	      report_horizon_avalability();
-	    }
+	  report_horizon_avalability();
 
 	  GNSS_watchdog = 0;
 	}
@@ -227,9 +301,17 @@ communicator_runnable (void*)
 	    }
 	}
 
-      organizer.on_new_pressure_data (observations.static_pressure,
-				      observations.pitot_pressure);
-      organizer.update_at_100_Hz (observations, system_state, external_magnetometer);
+      {
+	magnetometer_data_timed_t external_magnetometer_data;
+	bool ext_mag_available = external_magnetometer_data_Q.receive(external_magnetometer_data, 0);
+	if( ext_mag_available)
+	  {
+	    new_input.type = MAGNETOMETER_DATA;
+	    new_input.data = &external_magnetometer_data;
+	    organizer.on_new_information( new_input);
+	    flex_file.append_record ( MAGNETOMETER_DATA, external_magnetometer_data);
+	  }
+      }
 
       // service external commands if any ***************************************************************
       communicator_command_t command;
@@ -238,7 +320,8 @@ communicator_runnable (void*)
 	{
 	 signal_logger_event( CAN_COMMAND_RECEIVED | (command << 8));
 
-	 bool significant_configuration_change = organizer.on_command( command, coordinates, observations);
+	 bool significant_configuration_change;
+	 significant_configuration_change = organizer.on_command( command);
 
 	 if( significant_configuration_change)
 	   {
@@ -247,25 +330,21 @@ communicator_runnable (void*)
 	   }
 	}
 
-      bool significant_configuration_change = organizer.manage_attitude_setup_in_progress( coordinates, observations);
+      // get all output information
+      organizer.report_data (state_vector);
 
-      if( significant_configuration_change)
-	{
-	  report_horizon_avalability ();
-	  write_configuration_data_now.set();
-	}
+      // log changes within the sensor status
+      if ( system_state != old_system_state)
+	    {
+	      flex_file.append_record (SENSOR_STATUS, system_state);
+	      old_system_state = system_state;
+	    }
 
       // slow 10Hz update and landing detection *********************************************************
       --synchronizer_10Hz;
       if (synchronizer_10Hz == 0)
 	{
 	  synchronizer_10Hz = 10;
-
-	  bool landing_detected_here = organizer.update_at_10Hz ( coordinates, observations);
-
-	  if (landing_detected_here)
-	      perform_after_landing_actions.set ();
-
 	  trigger_CAN (); // we have new information, deliver it NOW !
 	}
 
@@ -316,8 +395,6 @@ communicator_runnable (void*)
 	  LED_ERROR_Pin,
 	  essential_sensors_available (GNSS_configuration > GNSS_M9N) ? GPIO_PIN_RESET : GPIO_PIN_SET);
 
-      organizer.report_data (state_vector);
-
       // write log file ********************************************************************************
       bool logging = flex_file.is_open ();
       if( logging) // data logging is active
@@ -327,10 +404,6 @@ communicator_runnable (void*)
 	      {
 	      // write all valid EEPROM content packed as one flexible file record
 		  {
-		    uint32_t file_format_version =
-			flexible_log_file_implementation_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION;
-		    flex_file.append_record ( FILE_FORMAT_VERSION, &file_format_version, 1);
-
 		    // write hardware, firmware id and FLASH SHA256
 #define DESCRIPTION_SIZE_BYTES (32+sizeof( uint32_t)*4+32)
 		    uint8_t description[DESCRIPTION_SIZE_BYTES];
@@ -339,7 +412,7 @@ communicator_runnable (void*)
 		    extern  uint32_t UNIQUE_ID[4];
 		    memcpy( description+32, UNIQUE_ID, sizeof( uint32_t)*4); // hw ID
 		    memcpy( description+32+16, firmware_SHA256_digest, 32); // flash program SHA256 digest
-		    flex_file.append_record ( LARUS_DESCRIPTION, (uint32_t *)description, DESCRIPTION_SIZE_BYTES / sizeof( uint32_t));
+		    flex_file.append_record ( LARUS_DESCRIPTION, description);
 		  }
 
 		  // write all valid EEPROM content packed as one flexible file record
@@ -351,65 +424,54 @@ communicator_runnable (void*)
 		    flash_data_file.import_all_data( permanent_data_file, false);
 		    flex_file.append_record ( EEPROM_FILE, flash_data_copy, flash_data_file.get_size()/sizeof(uint32_t));
 		  }
-
-		  flex_file.append_record (SENSOR_STATUS, &system_state, 1);
-		  old_system_state = system_state;
 	      }
-	  else
-	    {
-	      if (system_state != old_system_state)
-		{
-		  flex_file.append_record (SENSOR_STATUS, &system_state, 1);
-		  old_system_state = system_state;
-		}
-	    }
-
-	  flex_file.append_record ( BASIC_SENSOR_DATA, (uint32_t*) &observations, sizeof(observations) / sizeof(uint32_t));
-
-	  if (system_state & EXTERNAL_MAGNETOMETER_AVAILABLE)
-	    {
-	      flex_file.append_record (
-		  MAGNETOMETER_DATA, (uint32_t*) &external_magnetometer,
-		  sizeof(external_magnetometer) / sizeof(uint32_t));
-	    }
 
 	  if ( new_GNSS_data_received.test_and_reset())
 	    {
-	      switch (coordinates.sat_fix_type & 0x03)
+	      // accuracy before the GNSS record: the replay applies it first, as above
+	      flex_file.append_record (
+		  GNSS_ACC, (uint32_t*) &GNSS_noise_used, sizeof(GNSS_noise_t) / sizeof(uint32_t));
+
+	      switch (coordinates_used.sat_fix_type & 0x03)
 		{
 		case SAT_FIX:
 		default:
 		  flex_file.append_record (
-		      GNSS_DATA, (uint32_t*) &coordinates,  sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
+		      GNSS_DATA, (uint32_t*) &coordinates_used,  sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		case SAT_FIX | SAT_HEADING:
+#if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
 		  flex_file.append_record (
-		      D_GNSS_DATA, (uint32_t*) &coordinates, sizeof(D_GNSS_coordinates_t) / sizeof(uint32_t));
-
-#if SUPPORT_D_GNSS_ACCURACY
-		  --D_GNSS_ACC_count;
-		  if( D_GNSS_ACC_count == 0)
-		    {
-		      D_GNSS_ACC_count = 10;
-		      flex_file.append_record (
-			  D_GNSS_ACC, (uint32_t*) &accuracy, sizeof(D_GNSS_accuracy_t) / sizeof(uint32_t));
-		    }
+		      D_GNSS_ACC, (uint32_t*) &D_GNSS_accuracy_used, sizeof(D_GNSS_accuracy_t) / sizeof(uint32_t));
 #endif
+		  flex_file.append_record (
+		      D_GNSS_DATA, (uint32_t*) &coordinates_used, sizeof(D_GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		case SAT_FIX_NONE: // need to log the GNSS status like number of visible satellites etc
 		  flex_file.append_record (
-		      GNSS_DATA, (uint32_t*) &coordinates,   sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
+		      GNSS_DATA, (uint32_t*) &coordinates_used,   sizeof(GNSS_coordinates_t) / sizeof(uint32_t));
 		  break;
 		}
 	    }
 
 	  { // process event if any
-	    uint32_t event;
-	    if( flight_event_queue.receive( event, 0))
-	      flex_file.append_record ( FLIGHT_EVENT, &event, 1);
+	    struct
+	    {
+	      uint32_t event;
+	      uint32_t time_tow;
+	    } event_info;
+
+	    if( flight_event_queue.receive( event_info.event, 0))
+	      {
+		event_info.time_tow = get_TOW();
+		flex_file.append_record ( FLIGHT_EVENT, (uint32_t *)&event_info, sizeof( event_info) / sizeof(uint32_t));
+	      }
 	  }
 
-	} // log file write loop ****************************************************************************
+	  if( organizer.landing_has_been_detected())
+	    perform_after_landing_actions.set();
+
+	} // log file write ****************************************************************************
 
 #if RUN_MICROPHONE
       { // drained also without a log file: old records must not end up in the next one
@@ -432,14 +494,8 @@ static ROM TaskParameters_t p =
     {
       { COMMON_BLOCK, COMMON_SIZE,  portMPU_REGION_READ_WRITE },
       { (void *)0x080C0000, 0x00040000, portMPU_REGION_READ_WRITE}, // EEPROM
-      { &temporary_mag_calculation_data, 8192, portMPU_REGION_READ_WRITE}
+      { &temporary_mag_calculation_data, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE}
     }
   };
 
 COMMON RestrictedTask communicator_task (p);
-
-void
-sync_communicator (void) // global synchronization service function
-{
-  communicator_task.notify_give ();
-}

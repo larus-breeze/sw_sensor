@@ -73,13 +73,68 @@ void analyze_fault_stack(volatile unsigned int * hardfault_args)
   finish_crash_handling();
 }
 
-void FPU_IRQHandler( void)
+// FPSCR cumulative exception flags
+#define FPSCR_IOC 0x01 // invalid operation (NaN)
+#define FPSCR_DZC 0x02 // division by zero
+#define FPSCR_OFC 0x04 // overflow
+#define FPSCR_UFC 0x08 // underflow (result denormal / flushed to zero)
+#define FPSCR_IXC 0x10 // inexact
+#define FPSCR_IDC 0x80 // input denormal
+#define FPSCR_FATAL_FLAGS     ( FPSCR_IOC | FPSCR_DZC | FPSCR_OFC)
+#define FPSCR_EXCEPTION_FLAGS ( FPSCR_FATAL_FLAGS | FPSCR_UFC | FPSCR_IXC | FPSCR_IDC)
+
+/**
+ * @brief  Inspect and clear the FPU exception flags of the interrupted context
+ * @param  exc_return EXC_RETURN value (LR on FPU_IRQHandler entry)
+ * @retval 1 if only benign flags (underflow, inexact, input denormal) were set
+ *
+ * The flags must be read from (and cleared in) the FPU context stacked for the
+ * interrupted code, not from the live FPSCR: inside the handler FPSCR holds
+ * FPDSCR's defaults, and on exception return the stacked FPSCR is restored -
+ * leaving a flag set there re-triggers the FPU IRQ.
+ */
+uint32_t FPU_exception_is_benign( uint32_t exc_return)
 {
-  register_dump.FPU_StatusControlRegister = __get_FPSCR();
-  // patch FPFSR on the stack FPU context to avoid triggering the FPU IRQ recursively
-  *(__IO uint32_t*)(FPU->FPCAR +0x40) = register_dump.FPU_StatusControlRegister & ~0x8f;
+  uint32_t fpscr;
+  if( (exc_return & 0x10) == 0) // extended frame: interrupted code has an FPU context
+    {
+      __IO uint32_t * stacked_fpscr = (__IO uint32_t *)( FPU->FPCAR + 0x40);
+      (void)__get_FPSCR(); // FPU access: forces pending lazy stacking, so the frame is valid
+      fpscr = *stacked_fpscr;
+      *stacked_fpscr = fpscr & ~FPSCR_EXCEPTION_FLAGS; // avoid triggering the FPU IRQ again
+    }
+  else
+    {
+      fpscr = __get_FPSCR();
+      __set_FPSCR( fpscr & ~FPSCR_EXCEPTION_FLAGS);
+    }
+
+  if( fpscr & FPSCR_FATAL_FLAGS)
+    {
+      register_dump.FPU_StatusControlRegister = fpscr;
+      return 0;
+    }
+  return 1;
+}
+
+/**
+ * @brief  FPU exception interrupt
+ *
+ * Underflow, inexact and input-denormal are numerically harmless (e.g. tiny
+ * variances in Kalman filters) and are just cleared.
+ * Invalid operation, division by zero and overflow are fatal -> crash dump.
+ */
+__attribute__((naked)) void FPU_IRQHandler( void)
+{
   __asm volatile
   (
+      " push {r4, lr}                                                  \n"
+      " mov r0, lr                                                     \n"
+      " bl FPU_exception_is_benign                                     \n"
+      " pop {r4, lr}                                                   \n"
+      " cbz r0, 1f                                                     \n"
+      " bx lr                                                          \n"
+      "1:                                                              \n"
       " mov r5, #0                                                     \n"
       " tst lr, #4                                                     \n"
       " ite eq                                                         \n"
@@ -90,6 +145,7 @@ void FPU_IRQHandler( void)
       "	vstmia r2, {s0-s31}		 			       \n"
       " ldr r2, handler1_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler1_address_const: .word analyze_fault_stack   	       \n"
       " FPU_register_const: .word FPU_register_dump       	       \n"
   );
@@ -100,7 +156,7 @@ void FPU_IRQHandler( void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 NMI_Handler(void)
 {
   __asm volatile
@@ -113,6 +169,7 @@ NMI_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler5u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler5u_address_const: .word analyze_fault_stack	       \n"
   );
 }
@@ -122,7 +179,7 @@ NMI_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 HardFault_Handler(void)
 {
   __asm volatile
@@ -135,6 +192,7 @@ HardFault_Handler(void)
       " ldr r1, [r0, #24]                                       \n"
       " ldr r2, handler2_address_const                          \n"
       " bx r2                                                   \n"
+      " .align 2                                                \n"
       " handler2_address_const: .word analyze_fault_stack	\n"
   );
 }
@@ -144,11 +202,12 @@ HardFault_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 MemManage_Handler(void)
 {
-  register_dump.Bad_Memory_Address = *(int*) 0xe000ed34;
-  register_dump.Memory_Fault_status    = *(uint8_t*) 0xe000ed28;
+  // Naked: no C code allowed here - MMFAR and MMFSR are captured in
+  // analyze_fault_stack() into register_dump.Bad_Memory_Address and
+  // register_dump.Memory_Fault_status.
   // If you are stranded here:
   // Check Bad_Memory_Address and Bad_Instruction_Address !
 	  // 0x92 : Stack overflow (push)
@@ -166,6 +225,7 @@ MemManage_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler3_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler3_address_const: .word analyze_fault_stack   	       \n"
   );
 }
@@ -175,11 +235,12 @@ MemManage_Handler(void)
  * @param  None
  * @retval None
  */
-void
+__attribute__((naked)) void
 BusFault_Handler(void)
 {
-  register_dump.Bus_Fault_Address=*(uint32_t *)0xe000ed38;
-  register_dump.Bus_Fault_Status =*(uint8_t *) 0xe000ed29;
+  // Naked: no C code allowed here - BFAR and BFSR are captured in
+  // analyze_fault_stack() into register_dump.Bus_Fault_Address and
+  // register_dump.Bus_Fault_Status.
 	// bus fault status:
 	// 0x92 stacking error address valid
 	// 0x80 Bus_Fault_Address valid
@@ -198,6 +259,7 @@ BusFault_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler4_address_const                                 \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler4_address_const: .word analyze_fault_stack  \n"
   );
 }
@@ -207,9 +269,11 @@ BusFault_Handler(void)
  * @param  None
  * @retval None
  */
-void __attribute__(( naked )) UsageFault_Handler(void)
+__attribute__((naked)) void
+UsageFault_Handler(void)
 {
-  register_dump.Usage_Fault_Status_Register = * (uint16_t *)0xe000ed2a;
+  // Naked: no C code allowed here - UFSR is captured in analyze_fault_stack()
+  // into register_dump.Usage_Fault_Status_Register.
   __asm volatile
   (
       " mov r5, #3                                                     \n"
@@ -220,6 +284,7 @@ void __attribute__(( naked )) UsageFault_Handler(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler3u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler3u_address_const: .word analyze_fault_stack	       \n"
   );
 }
@@ -254,7 +319,8 @@ vApplicationMallocFailedHook(void)
 /**
  * @brief  This function handles FreeRTOS's out of memory exception.
  */
-void illegal_interrupt_vector_hook(void)
+__attribute__((naked)) void
+illegal_interrupt_vector_hook(void) // reached via "b" from Default_Handler: LR still holds EXC_RETURN
 {
   __asm volatile
   (
@@ -266,6 +332,7 @@ void illegal_interrupt_vector_hook(void)
       " ldr r1, [r0, #24]                                              \n"
       " ldr r2, handler4u_address_const                                \n"
       " bx r2                                                          \n"
+      " .align 2                                                       \n"
       " handler4u_address_const: .word analyze_fault_stack	       \n"
   );
 }

@@ -254,7 +254,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 {
   DRESULT res = RES_ERROR;
   uint32_t timer;
-  uint8_t ret;
+  uint8_t ret = MSD_ERROR; // stays defined for count == 0
 #if (osCMSIS < 0x20000U)
   osEvent event;
 #else
@@ -426,7 +426,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 #endif
 
 #if defined(ENABLE_SCRATCH_BUFFER)
-  int32_t ret;
+  int32_t ret = MSD_ERROR; // stays defined for count == 0
 #endif
 
   /*

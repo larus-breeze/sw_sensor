@@ -26,6 +26,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "my_assert.h"
+#include "system_support.h"
 #include <string.h>
 
 #if configUSE_TRACE_FACILITY == 1
