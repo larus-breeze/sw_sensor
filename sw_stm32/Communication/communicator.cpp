@@ -42,6 +42,7 @@
 #include "flexible_log_file_implementation.h"
 #include "system_support.h"
 #include <new>
+#include "microphone_driver.h"
 
 COMMON D_GNSS_coordinates_t coordinates;
 
@@ -395,7 +396,8 @@ communicator_runnable (void*)
 	  essential_sensors_available (GNSS_configuration > GNSS_M9N) ? GPIO_PIN_RESET : GPIO_PIN_SET);
 
       // write log file ********************************************************************************
-      if( flex_file.is_open ()) // data logging is active
+      bool logging = flex_file.is_open ();
+      if( logging) // data logging is active
 	{
 	  bool write_configuration = write_configuration_data_now.test_and_reset();
 	  if( write_configuration) // need to write the EEPROM content
@@ -470,6 +472,15 @@ communicator_runnable (void*)
 	    perform_after_landing_actions.set();
 
 	} // log file write ****************************************************************************
+
+#if RUN_MICROPHONE
+      { // drained also without a log file: old records must not end up in the next one
+	microphone_record_t record;
+	while( microphone_record_queue.receive( record, 0))
+	  if( logging) // not before the header records of a file opened meanwhile
+	    flex_file.append_record ( MICROPHONE_DATA, (uint32_t*) &record, sizeof(record) / sizeof(uint32_t));
+      }
+#endif
     }     // IMU 100Hz loop
 }         // task runnable
 

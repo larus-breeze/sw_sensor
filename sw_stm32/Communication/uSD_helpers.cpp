@@ -38,6 +38,18 @@
 #include "uSD_helpers.h"
 #include "fatfs_access.h"
 #include "uSD_handler.h"
+#include "emergency.h"
+#include "watchdog_handler.h"
+#include "git-commit-version.h"
+#include <stddef.h>
+#include <string.h>
+
+// The crash report is also saved in exception handlers (see
+// secure_crash_report()). The MPU wrappers of the FreeRTOS API raise the
+// privilege by SVC, which is not allowed there (HardFault: lockup). The
+// callers are privileged anyway, so call the kernel function directly.
+#undef pcTaskGetName
+extern "C" char * pcTaskGetName( TaskHandle_t xTaskToQuery );
 
 COMMON char *crashfile;
 COMMON unsigned crashline;
@@ -77,192 +89,418 @@ char * format_date_time( char * target, const D_GNSS_coordinates_t &coordinates)
 
 extern RestrictedTask uSD_handler_task; // will come downwards ...
 
-//!< write crash dump file and force MPU reset via watchdog
-void write_crash_dump( bool is_crash)
+//!< Crash information that survives the reset: it is written to the SD
+//!< card after the restart, see documentation/wlan_link.md, "Crash dumps".
+//!< Byte arrays, not the original types: a constructor run at start-up
+//!< would overwrite the saved data.
+typedef struct
+{
+  uint32_t magic;
+  uint32_t firmware_id;
+  uint32_t user_initiated; // intentional reset: *.REBOOT, else *.CRASHDUMP
+  char reason[40];         // of an intentional reset
+  uint32_t line;
+  char file[48];
+  char task[configMAX_TASK_NAME_LEN];
+  register_dump_t registers;
+  uint32_t fpu[32];
+  uint32_t system_state;
+  uint32_t coordinates[(sizeof(D_GNSS_coordinates_t) + 3) / 4];
+  uint32_t observations[(sizeof(measurement_data_t) + 3) / 4];
+  uint32_t state_vector[(sizeof(state_vector_t) + 3) / 4];
+  uint32_t time;        // seconds since 1970, names the files
+  uint32_t time_source; // crash_time_source_t
+  uint32_t write_attempts; // boots that started writing it, see write_pending_crash_report()
+  uint32_t checksum; // last
+} crash_report_t;
+
+//!< A report whose writing crashed or hung the system this often is
+//!< dropped: otherwise a reproducible fault there would loop for ever.
+#define CRASH_REPORT_MAX_WRITE_ATTEMPTS 2
+
+typedef enum { TIME_UNKNOWN, TIME_GNSS, TIME_ESTIMATED } crash_time_source_t;
+
+//!< Time of the last report, to date a crash that follows it before the
+//!< next GNSS fix (e.g. while the report of the first crash is written)
+typedef struct
+{
+  uint32_t magic;
+  uint32_t time;
+  uint32_t reset_count;
+  uint32_t checksum; // last
+} last_crash_time_t;
+
+#define CRASH_REPORT_MAGIC 0x43524153u
+
+// NoInit (STM32F407VGTX_FLASH.ld): not zeroed by the start-up code
+static crash_report_t crash_report __attribute__((section("noinit_crash_report")));
+static last_crash_time_t last_crash_time __attribute__((section("noinit_crash_report")));
+
+static uint32_t fnv1a (const void *data, size_t size, uint32_t hash = 2166136261u)
+{
+  const uint8_t *p = (const uint8_t *) data;
+  while (size--)
+    hash = (hash ^ *p++) * 16777619u;
+  return hash;
+}
+
+// a report from another firmware build has a different layout
+static uint32_t firmware_id (void)
+{
+  return GIT_TAG_DEC ^ fnv1a (GIT_COMMIT_HASH, sizeof(GIT_COMMIT_HASH) - 1);
+}
+
+static uint32_t crash_report_checksum (void)
+{
+  return fnv1a (&crash_report, offsetof(crash_report_t, checksum));
+}
+
+// days since 1970-01-01 (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms")
+static int32_t days_from_civil (int32_t y, uint32_t m, uint32_t d)
+{
+  y -= m <= 2;
+  const int32_t era = (y >= 0 ? y : y - 399) / 400;
+  const uint32_t yoe = (uint32_t) (y - era * 400);
+  const uint32_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+  const uint32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (int32_t) doe - 719468;
+}
+
+static void civil_from_days (int32_t z, int32_t &y, uint32_t &m, uint32_t &d)
+{
+  z += 719468;
+  const int32_t era = (z >= 0 ? z : z - 146096) / 146097;
+  const uint32_t doe = (uint32_t) (z - era * 146097);
+  const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const uint32_t mp = (5 * doy + 2) / 153;
+  d = doy - (153 * mp + 2) / 5 + 1;
+  m = mp < 10 ? mp + 3 : mp - 9;
+  y = (int32_t) yoe + era * 400 + (m <= 2);
+}
+
+//!< YYMMDD_HHMMSS like format_date_time(), from seconds since 1970
+static char * format_time (char * target, uint32_t time)
+{
+  int32_t y;
+  uint32_t m, d;
+  civil_from_days ((int32_t) (time / 86400), y, m, d);
+  uint32_t s = time % 86400;
+  format_2_digits( target, (uint8_t) (y % 100));
+  format_2_digits( target, (uint8_t) m);
+  format_2_digits( target, (uint8_t) d);
+  *target ++ = '_';
+  format_2_digits( target, (uint8_t) (s / 3600));
+  format_2_digits( target, (uint8_t) (s / 60 % 60));
+  format_2_digits( target, (uint8_t) (s % 60));
+  *target=0;
+  return target;
+}
+
+//!< Report time from GNSS. Without a fix (shortly after a reset) it is
+//!< estimated from the previous report plus the uptime, if that report was
+//!< made in the boot right before this one.
+static uint32_t date_report (uint32_t &time_source)
+{
+  time_source = TIME_UNKNOWN;
+  uint32_t time = 0;
+
+  if ((coordinates.sat_fix_type & SAT_FIX) && (coordinates.year != 0))
+    {
+      time = (uint32_t) days_from_civil (2000 + coordinates.year, coordinates.month, coordinates.day) * 86400
+	  + coordinates.hour * 3600 + coordinates.minute * 60 + coordinates.second;
+      time_source = TIME_GNSS;
+    }
+  else if ((last_crash_time.magic == CRASH_REPORT_MAGIC)
+      && (last_crash_time.checksum == fnv1a (&last_crash_time, offsetof(last_crash_time_t, checksum)))
+      && (reset_count - last_crash_time.reset_count <= 1))
+    {
+      // +1 s: never the same file name as the previous report
+      time = last_crash_time.time + 1 + xTaskGetTickCountFromISR () / configTICK_RATE_HZ; // FromISR: no MPU wrapper
+      time_source = TIME_ESTIMATED;
+    }
+
+  if (time_source != TIME_UNKNOWN)
+    {
+      last_crash_time.magic = CRASH_REPORT_MAGIC;
+      last_crash_time.time = time;
+      last_crash_time.reset_count = reset_count;
+      last_crash_time.checksum = fnv1a (&last_crash_time, offsetof(last_crash_time_t, checksum));
+    }
+  return time;
+}
+
+bool crash_report_pending (void)
+{
+  return (crash_report.magic == CRASH_REPORT_MAGIC)
+      && (crash_report.firmware_id == firmware_id ())
+      && (crash_report.checksum == crash_report_checksum ());
+}
+
+static void save_crash_report (bool user_initiated)
+{
+  crash_report.magic = 0;
+  crash_report.firmware_id = firmware_id ();
+  crash_report.user_initiated = user_initiated;
+  crash_report.write_attempts = 0;
+  crash_report.line = crashline;
+
+  const char *reason = (user_initiated && user_reset_reason) ? user_reset_reason : "";
+  unsigned i = 0;
+  for (; (i < sizeof(crash_report.reason) - 1) && reason[i]; ++i)
+    crash_report.reason[i] = reason[i];
+  crash_report.reason[i] = 0;
+
+  const char *file = crashfile ? crashfile : "";
+  for (i = 0; (i < sizeof(crash_report.file) - 1) && file[i]; ++i)
+    crash_report.file[i] = file[i];
+  crash_report.file[i] = 0;
+
+  const char *task = register_dump.active_TCB ? pcTaskGetName ((TaskHandle_t) register_dump.active_TCB) : "";
+  for (i = 0; (i < sizeof(crash_report.task) - 1) && task[i]; ++i)
+    crash_report.task[i] = task[i];
+  crash_report.task[i] = 0;
+
+  crash_report.registers = register_dump;
+  memcpy (crash_report.fpu, FPU_register_dump, sizeof(crash_report.fpu));
+  crash_report.system_state = system_state;
+  memcpy (crash_report.coordinates, &coordinates, sizeof(D_GNSS_coordinates_t));
+  memcpy (crash_report.observations, &observations, sizeof(measurement_data_t));
+  memcpy (crash_report.state_vector, &state_vector, sizeof(state_vector_t));
+  crash_report.time = date_report (crash_report.time_source);
+
+  crash_report.magic = CRASH_REPORT_MAGIC;
+  crash_report.checksum = crash_report_checksum ();
+}
+
+COMMON bool reboot_report_written = false; //!< see write_reboot_report()
+
+//!< Saves the crash report in RAM, where it survives the reset. Called right
+//!< where the fault is detected (exception handlers, watchdog early wakeup,
+//!< ASSERT), so the report is kept even if no task can run any more, e.g.
+//!< after a fault in uSD_handler_task or with the scheduler suspended.
+//!< Takes some 20-30 us. Privileged contexts only. Interrupted data
+//!< (state vector, observations) may be half updated.
+void secure_crash_report (bool user_initiated)
+{
+  // Keep a report that is still waiting for the SD card (e.g. a crash
+  // without a card, followed by "SD card inserted"): the first one counts.
+  // It also means: a report saved at the fault is not replaced by
+  // write_crash_dump() later. A firmware update has written its *.REBOOT
+  // already.
+  if ( ! crash_report_pending () && ! (user_initiated && reboot_report_written))
+    save_crash_report (user_initiated);
+}
+
+//!< Saves the crash information (if not done at the fault yet) and resets.
+//!< Nothing is written to the SD card here: a WLAN session may hold it, see
+//!< write_pending_crash_report().
+void write_crash_dump( bool user_initiated)
 {
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
 
-  FRESULT fresult;
-  FIL fp;
-  char *buffer = (char *)mem_buffer; // use global buffer here
-  char *next = buffer;
-  UINT writtenBytes = 0;
-
   acquire_privileges(); // ... need to access trace data etc
 
-#if configUSE_TRACE_FACILITY // ************************************************
-#include "trcConfig.h"
-  vTraceStop(); // don't trace ourselves ...
+#if configUSE_TRACE_FACILITY
+  vTraceStop(); // keep the events leading up to the crash
 #endif
 
-  // Best-effort only - unbounded could deadlock if the crashed task
-  // itself held the lock. While logging_active this task already holds it.
-  if( ! logging_active)
-    (void) fatfs_lock_best_effort ();
+  secure_crash_report (user_initiated);
 
-  next = format_date_time( buffer, coordinates);
-  append_string (next, is_crash ? ".CRASHDUMP" : ".RESET");
+  delay( 100); // let a running SD transfer finish
+  HAL_SD_DeInit (&hsd);
+  NVIC_SystemReset ();
+}
 
-  fresult = f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE);
-  if (fresult != FR_OK)
-    goto emergency_exit;
-
-  next = buffer;
+//!< Firmware, Time, Reboot (if reason) and Hardware lines
+static void report_header (char *&next, uint32_t time_source, const char *reason)
+{
   append_string( next, (char*)"Firmware: ");
   append_string( next, GIT_TAG_INFO);
   newline( next);
 
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
+  static const char * const time_text[] = { "unknown", "GNSS", "estimated (previous crash + uptime)" };
+  append_string( next, (char*)"Time:     ");
+  append_string( next, time_text[time_source <= TIME_ESTIMATED ? time_source : TIME_UNKNOWN]);
+  newline( next);
 
-  next = buffer;
+  if (reason)
+    {
+      append_string( next, (char*)"Reboot:   ");
+      append_string( next, reason[0] ? (char*)reason : (char*)"unknown");
+      newline( next);
+    }
+
   append_string( next, (char*)"Hardware: ");
   utox( next, UNIQUE_ID[0], 8);
   newline( next);
+}
 
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
+//!< Writes a *.REBOOT report right away, for a reset into a new firmware:
+//!< the report saved in RAM would not survive it (other firmware_id).
+//!< Caller holds fatfs_lock() and privileges, the card is mounted.
+//!< file must not be in CCM RAM, see uSD_helpers.h.
+void write_reboot_report (const char *reason, FIL &fp)
+{
+  uint32_t time_source;
+  uint32_t time = date_report (time_source);
 
-  next = buffer;
-  append_string( next, crashfile);
-  append_string( next, (char*)" Line: ");
-  next = my_itoa( next, crashline);
-  newline( next);
+  char buffer[192]; // not mem_buffer: that is the log file buffer. Never
+		    // DMAed: f_write() copies it into the sector buffer in fp
+  char *next = format_time( buffer, time);
+  append_string( next, (char*)".REBOOT");
 
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"Task:     ");
-  append_string( next, pcTaskGetName( (TaskHandle_t)(register_dump.active_TCB)));
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"IPSR:     ");
-  utox( next, register_dump.IPSR);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"PC:       ");
-  utox( next, register_dump.stacked_pc);
-  newline( next);
-  append_string( next, (char*)"LR:       ");
-  utox( next, register_dump.stacked_lr);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"BusFA:    ");
-  utox(  next, register_dump.Bus_Fault_Address);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"MemA:     ");
-  utox( next, register_dump.Bad_Memory_Address);
-  newline( next);
-
-  append_string( next, (char*)"MemFS:    ");
-  utox( next, register_dump.Memory_Fault_status);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"FPU_S:    ");
-  utox( next, register_dump.FPU_StatusControlRegister);
-  newline( next);
-
-  append_string( next, (char*)"UsgFS:    ");
-  utox( next, register_dump.Usage_Fault_Status_Register);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  next = buffer;
-  append_string( next, (char*)"HardFS:   ");
-  utox( next, register_dump.Hard_Fault_Status);
-  newline( next);
-
-  f_write (&fp, buffer, next-buffer, &writtenBytes);
-
-  for( unsigned i=0; i<32; ++i)
+  if (f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
     {
-
-    // only if the dump is populated
-      if( FPU_register_dump[i] != 0x00)
-	{
-	  next = buffer;
-	  append_string( next, (char*)"FPU dump:");
-	  newline( next);
-
-	  for( unsigned i=0; i<32; ++i)
-	    {
-	      utox( next, FPU_register_dump[i]);
-	      newline( next);
-	    }
-	  f_write (&fp, buffer, next-buffer, &writtenBytes);
-	  break;
-	}
+      next = buffer;
+      report_header (next, time_source, reason);
+      UINT writtenBytes = 0;
+      f_write (&fp, buffer, next - buffer, &writtenBytes);
+      f_close (&fp);
     }
-  fresult = f_close(&fp);
-  if (fresult != FR_OK)
-    goto emergency_exit;
+  reboot_report_written = true;
+}
+
+static void write_line (FIL &fp, char *buffer, const char *label, uint32_t value)
+{
+  char *next = buffer;
+  UINT writtenBytes = 0;
+  append_string( next, (char *) label);
+  utox( next, value);
+  newline( next);
+  f_write (&fp, buffer, next - buffer, &writtenBytes);
+}
+
+//!< tracing was held back since the start-up, see initialize_RTOS_memory()
+static void restart_trace (void)
+{
+#if configUSE_TRACE_FACILITY
+  prvTraceInitCortexM ();
+  vTraceClear ();
+  vTraceStart ();
+#endif
+}
+
+//!< Writes the report saved by write_crash_dump() before the reset.
+//!< Caller holds fatfs_lock().
+void write_pending_crash_report (void)
+{
+  if ( ! crash_report_pending ())
+    return;
+
+  acquire_privileges(); // the report and the trace buffer are in protected RAM
+
+  // Counted before writing: if writing crashes or hangs the system (watchdog),
+  // the report stays pending and the next boot tries again - a limited
+  // number of times, not in an endless reset loop.
+  if (++crash_report.write_attempts > CRASH_REPORT_MAX_WRITE_ATTEMPTS)
+    {
+      crash_report.magic = 0;
+      restart_trace ();
+      return;
+    }
+  crash_report.checksum = crash_report_checksum ();
+
+  FIL fp;
+  char *buffer = (char *)mem_buffer; // use global buffer here
+  char *next = buffer;
+  UINT writtenBytes = 0;
+  const char *extension = crash_report.user_initiated ? ".REBOOT" : ".CRASHDUMP";
+
+  // all files of one report share the base name. A report with the same
+  // time (or without one: 000000_000000) is overwritten.
+  char base_name[24];
+  format_time( base_name, crash_report.time);
+
+  next = buffer;
+  append_string( next, base_name);
+  append_string( next, (char *) extension);
+
+  if (f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
+    {
+      next = buffer;
+      report_header (next, crash_report.time_source, crash_report.user_initiated ? crash_report.reason : 0);
+
+      append_string( next, crash_report.file);
+      append_string( next, (char*)" Line: ");
+      next = my_itoa( next, crash_report.line);
+      newline( next);
+
+      append_string( next, (char*)"Task:     ");
+      append_string( next, crash_report.task);
+      newline( next);
+
+      f_write (&fp, buffer, next-buffer, &writtenBytes);
+
+      const register_dump_t &r = crash_report.registers;
+      write_line (fp, buffer, "IPSR:     ", r.IPSR);
+      write_line (fp, buffer, "PC:       ", r.stacked_pc);
+      write_line (fp, buffer, "LR:       ", r.stacked_lr);
+      write_line (fp, buffer, "BusFA:    ", r.Bus_Fault_Address);
+      write_line (fp, buffer, "MemA:     ", r.Bad_Memory_Address);
+      write_line (fp, buffer, "MemFS:    ", r.Memory_Fault_status);
+      write_line (fp, buffer, "FPU_S:    ", r.FPU_StatusControlRegister);
+      write_line (fp, buffer, "UsgFS:    ", r.Usage_Fault_Status_Register);
+      write_line (fp, buffer, "HardFS:   ", r.Hard_Fault_Status);
+
+      for( unsigned i=0; i<32; ++i)
+	if( crash_report.fpu[i] != 0x00) // only if the dump is populated
+	  {
+	    next = buffer;
+	    append_string( next, (char*)"FPU dump:");
+	    newline( next);
+	    for( unsigned k=0; k<32; ++k)
+	      {
+		utox( next, crash_report.fpu[k]);
+		newline( next);
+	      }
+	    f_write (&fp, buffer, next-buffer, &writtenBytes);
+	    break;
+	  }
+      f_close(&fp);
+    }
 
 #if configUSE_TRACE_FACILITY // ************************************************
+  extern RecorderDataType myTraceBuffer;
 
-extern RecorderDataType myTraceBuffer;
-
-  next = format_date_time( buffer, coordinates);
+  next = buffer;
+  append_string( next, base_name);
   append_string (next, ".bin");
-  fresult = f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE);
-  if (fresult != FR_OK)
-    goto emergency_exit;
-
-  for( uint8_t *ptr=(uint8_t *)&myTraceBuffer; ptr < (uint8_t *)&myTraceBuffer + sizeof(RecorderDataType); ptr += MEM_BUFSIZE)
+  if (f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
     {
-      unsigned blocksize = (uint8_t *)&myTraceBuffer + sizeof(RecorderDataType) - ptr;
-      if( blocksize > MEM_BUFSIZE)
-	blocksize = MEM_BUFSIZE;
-      // data needs to be copied out of CCM RAM
-      memcpy( mem_buffer, ptr, blocksize);
-      fresult = f_write (&fp, mem_buffer, blocksize, &writtenBytes);
-      if( writtenBytes < blocksize)
-	break;
+      for( size_t offset = 0; offset < sizeof(RecorderDataType); offset += MEM_BUFSIZE)
+	{
+	  size_t blocksize = sizeof(RecorderDataType) - offset;
+	  if( blocksize > MEM_BUFSIZE)
+	    blocksize = MEM_BUFSIZE;
+	  // data needs to be copied out of CCM RAM
+	  memcpy( mem_buffer, (uint8_t *)&myTraceBuffer + offset, blocksize);
+	  f_write (&fp, mem_buffer, blocksize, &writtenBytes);
+	  if( writtenBytes < blocksize)
+	    break;
+	}
+      f_close(&fp);
     }
-  fresult = f_close(&fp);
-  if (fresult != FR_OK)
-    goto emergency_exit;
-
 #endif // ************************************************************************
 
-  // log one complete set of output data independent of data logging status
-  next = format_date_time( buffer, coordinates);
+  // one complete set of output data independent of data logging status
+  next = buffer;
+  append_string( next, base_name);
   *next++ = '.';
   *next++  = 'f';
   format_2_digits( next, sizeof( state_vector_t) / sizeof(float));
 
-  fresult = f_open ( &fp, buffer, FA_CREATE_ALWAYS | FA_WRITE);
-  if (fresult != FR_OK)
-    goto emergency_exit;
+  if (f_open ( &fp, buffer, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
+    {
+      f_write (&fp, (uint8_t*) crash_report.observations, sizeof( measurement_data_t), &writtenBytes);
+      f_write (&fp, (uint8_t*) crash_report.coordinates,  sizeof( D_GNSS_coordinates_t), &writtenBytes);
+      f_write (&fp, (uint8_t*) &crash_report.system_state, sizeof( uint32_t), &writtenBytes);
+      f_write (&fp, (uint8_t*) crash_report.state_vector,  sizeof( state_vector_t), &writtenBytes);
+      f_close( &fp);
+    }
 
-  fresult = f_write (&fp, (uint8_t*) &observations, sizeof( observations), &writtenBytes);
-  fresult = f_write (&fp, (uint8_t*) &coordinates,  sizeof( coordinates), &writtenBytes);
-  fresult = f_write (&fp, (uint8_t*) &system_state, sizeof( system_state), &writtenBytes);
-  fresult = f_write (&fp, (uint8_t*) &state_vector,  sizeof( state_vector), &writtenBytes);
-  f_close( &fp);
-
-emergency_exit:
-  f_mount ( 0, "", 0); // unmount uSD
-  delay( 100);
-  HAL_SD_DeInit (&hsd);
-  delay( 100);
-
-  while( true)
-    /* wake watchdog */;
+  crash_report.magic = 0; // written once, even if the SD card failed
+  restart_trace ();
 }
 
 COMMON uint8_t firmware_SHA256_digest[32];
@@ -475,6 +713,91 @@ bool write_EEPROM_dump( const char * file_path)
   return fresult;
 }
 
+//!< true if the header block holds a firmware image for this sensor
+//!< (pack.py magic number + hardware version)
+static bool is_sensor_firmware_image (const uint8_t *header)
+{
+  uint32_t file_hw_version = header[23] | (header[22] << 8)
+      | (header[21] << 16) | (header[20] << 24);
+  uint64_t file_magic_number = 0;
+  for (int i = 7; i >= 0; i--)
+    {
+      file_magic_number <<= 8;
+      file_magic_number |= (uint64_t) header[i];
+    }
+  return (file_hw_version == 0x01010100)
+      && (file_magic_number == 0x1c8073ab20853579);
+}
+
+static uint32_t firmware_image_sw_version (const uint8_t *header)
+{
+  return header[27] | (header[26] << 8) | (header[25] << 16) | (header[24] << 24);
+}
+
+//!< Caller must hold fatfs_lock(). Deletes all firmware images for this
+//!< sensor that are not newer than the running firmware. The version is
+//!< re-checked per file: a WLAN upload may have stored a newer image since
+//!< read_software_update() scanned the card.
+static void delete_installed_firmware_images_locked (void)
+{
+  FIL the_file;
+  FILINFO fno;
+  DIR dj;
+  UINT bytes_read;
+
+  // Restart the scan after each delete instead of unlinking while the
+  // directory is being iterated. Non-images are skipped by the scan, so
+  // this terminates once no image is left (or a delete fails).
+  for (;;)
+    {
+      bool image_found = false;
+      FRESULT fresult = f_findfirst (&dj, &fno, "", "????*.bin");
+      while ((fresult == FR_OK) && (fno.fname[0] != 0))
+	{
+	  if (f_open (&the_file, (char*) &fno.fname[0], FA_READ) == FR_OK)
+	    {
+	      fresult = f_read (&the_file, mem_buffer, 32, &bytes_read);
+	      f_close (&the_file);
+	      if ((fresult == FR_OK) && (bytes_read == 32)
+		  && is_sensor_firmware_image (mem_buffer)
+		  && (firmware_image_sw_version (mem_buffer) <= GIT_TAG_DEC))
+		{
+		  image_found = true;
+		  break;
+		}
+	    }
+	  fresult = f_findnext (&dj, &fno);
+	}
+      f_closedir (&dj);
+
+      if (! image_found)
+	return;
+      if (f_unlink ((char*) &fno.fname[0]) != FR_OK)
+	return; // e.g. read-only file - give up instead of looping forever
+    }
+}
+
+//!< create-git-info-header.py's GIT_TAG_DEC when no version tag was found
+#define GIT_TAG_DEC_UNKNOWN 0xffffffffu
+
+//!< Only called after a complete scan found nothing newer, i.e. after the
+//!< update has actually been installed - deleting right after staging
+//!< would lose the image if the copy routine fails, as the staging area is
+//!< erased on every boot. See documentation/wlan_link.md.
+static void delete_installed_firmware_images (void)
+{
+  // Unknown running version: every image compares as "not newer".
+  if (GIT_TAG_DEC == GIT_TAG_DEC_UNKNOWN)
+    return;
+
+  // A WLAN upload holds the lock for its whole session. Skip instead of
+  // waiting - the next boot repeats the cleanup.
+  if (! fatfs_lock (pdMS_TO_TICKS (FATFS_ACCESS_WLAN_TIMEOUT_MS)))
+    return;
+  delete_installed_firmware_images_locked ();
+  fatfs_unlock ();
+}
+
 //!< find software image file and load it if applicable
 bool read_software_update (void)
 {
@@ -485,6 +808,7 @@ bool read_software_update (void)
   DIR dj;
 
   uint32_t highest_sw_version_found = 0;
+  bool scan_complete = false;
   char highest_sw_version_fname[_MAX_LFN + 1];
 
   uint32_t flash_address = 0x60000;
@@ -514,20 +838,9 @@ bool read_software_update (void)
 	}
       f_close (&the_file);
 
-      uint32_t file_hw_version = mem_buffer[23] | (mem_buffer[22] << 8)
-	  | (mem_buffer[21] << 16) | (mem_buffer[20] << 24);
-      uint64_t file_magic_number = 0;
-      for (int i = 7; i >= 0; i--)
+      if (is_sensor_firmware_image (mem_buffer))
 	{
-	  file_magic_number <<= 8;
-	  file_magic_number |= (uint64_t) mem_buffer[i];
-	}
-
-      if ((file_hw_version == 0x01010100)
-	  && (file_magic_number == 0x1c8073ab20853579))
-	{
-	  uint32_t file_sw_version = mem_buffer[27] | (mem_buffer[26] << 8)
-	      | (mem_buffer[25] << 16) | (mem_buffer[24] << 24);
+	  uint32_t file_sw_version = firmware_image_sw_version (mem_buffer);
 	  if (file_sw_version > highest_sw_version_found)
 	    {
 
@@ -541,13 +854,24 @@ bool read_software_update (void)
 	}
 
       fresult = f_findnext (&dj, &fno);
-      if ((fresult != FR_OK) || (fno.fname[0] == 0))
-	break; // now more files found, break loop-
+      if (fresult != FR_OK)
+	break; // enumeration error - highest_sw_version_found may be incomplete
+      if (fno.fname[0] == 0)
+	{
+	  scan_complete = true;
+	  break; // no more files found
+	}
     }
 
 #if DISALLOW_DOWNGRADE
   if (highest_sw_version_found <= GIT_TAG_DEC)
-      return false; //The firmware image with the highest version is it nothing new. Finishing here.
+    {
+      // Nothing new: the update (if any) is installed, the images are obsolete.
+      // After an enumeration error a newer image may have gone unseen - keep all.
+      if (scan_complete && (highest_sw_version_found != 0))
+	delete_installed_firmware_images ();
+      return false;
+    }
 
 #endif
 

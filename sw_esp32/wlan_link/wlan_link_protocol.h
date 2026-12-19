@@ -51,6 +51,11 @@ enum wlan_link_frame_type_t : uint8_t
   WLAN_FRAME_FORMAT_REQUEST          = 0x16,
   WLAN_FRAME_STOP_LOGGING_REQUEST    = 0x17,
   WLAN_FRAME_START_LOGGING_REQUEST   = 0x18,
+  WLAN_FRAME_MICROPHONE_REQUEST      = 0x19,
+  WLAN_FRAME_ROOT_LIST_REQUEST       = 0x1A,
+  WLAN_FRAME_ROOT_DOWNLOAD_BEGIN     = 0x1B,
+  WLAN_FRAME_ROOT_DELETE_REQUEST     = 0x1C,
+  WLAN_FRAME_CAN_EXCHANGE            = 0x1D, // see "CAN bridge"
 
   WLAN_FRAME_ACK                     = 0x81,
   WLAN_FRAME_NACK                    = 0x82,
@@ -72,6 +77,7 @@ enum wlan_link_nack_reason_t : uint8_t
   WLAN_NACK_BAD_FILENAME      = 0x0B,
   WLAN_NACK_SD_CARD_BUSY      = 0x0C,
   WLAN_NACK_SD_CARD_FULL      = 0x0D, // no room left on the SD card for the upload
+  WLAN_NACK_BAD_REQUEST       = 0x0E, // payload length doesn't match its content (CAN_EXCHANGE)
 };
 
 #define WLAN_LINK_FORMAT_CONFIRMATION_TOKEN  0x4C617246u  // "FraL" (Larus Format), arbitrary
@@ -128,6 +134,24 @@ typedef struct
   uint8_t  logging_stopped_sd_full; // appended last - older STM32 builds omit it, see statusRequest()
 } wlan_link_status_payload_t;
 
+// answer to MICROPHONE_REQUEST, see the STM32-side header
+#define WLAN_LINK_MICROPHONE_BANDS 21
+typedef struct
+{
+  uint8_t  available;
+  uint8_t  state;             //!< 0 firmware without microphone, 1 detecting, 2 present, 3 absent (none detected at start-up)
+  uint8_t  reserved[2];
+  uint32_t record_count;
+  uint32_t ENL;
+  uint32_t status;
+  float    ENL_band_dBFS;
+  float    broadband_dBFS;
+  float    peak_dBFS;         //!< largest raw sample in 250 ms, 0 = clipping
+  float    band_dBFS[WLAN_LINK_MICROPHONE_BANDS]; //!< third-octave bands 25 Hz .. 2.5 kHz
+} wlan_link_microphone_payload_t;
+
+static_assert (sizeof(wlan_link_microphone_payload_t) == 112, "microphone payload must be 112 bytes on the wire");
+
 typedef struct
 {
   uint32_t entry_index;
@@ -163,6 +187,48 @@ typedef struct
   uint32_t chunk_index;
   uint32_t valid_bytes;
 } wlan_link_download_chunk_response_header_t;
+
+// CAN bridge, see the STM32-side header and documentation/wlan_link.md "CAN bridge"
+#define WLAN_LINK_CAN_MAX_SEND      80u  // frames per CAN_EXCHANGE request, >= one sw_tools/can_sw_update block (75)
+#define WLAN_LINK_CAN_MAX_CAPTURED 128u  // frames per CAN_EXCHANGE response
+
+#define WLAN_LINK_CAN_FLAG_TX     0x01u  // sent by the sensor itself, not received from the bus
+
+typedef struct
+{
+  uint32_t timestamp_ms;      // STM32 tick count at capture, ignored in requests
+  uint32_t id;                // 11-bit standard ID, upper bits reserved
+  uint8_t  dlc;
+  uint8_t  flags;             // WLAN_LINK_CAN_FLAG_*
+  uint8_t  reserved[2];
+  uint8_t  data[8];
+} wlan_link_can_frame_t;
+
+static_assert (sizeof(wlan_link_can_frame_t) == 20, "CAN frame record must be 20 bytes on the wire");
+
+typedef struct
+{
+  uint16_t frame_count;
+  uint8_t  reserved[2];
+} wlan_link_can_exchange_request_t;
+
+#define WLAN_LINK_CAN_STATUS_MORE_PENDING  0x01u
+#define WLAN_LINK_CAN_STATUS_RATE_LIMITED  0x04u
+#define WLAN_LINK_CAN_STATUS_BUS_BUSY      0x08u
+#define WLAN_LINK_CAN_STATUS_INVALID       0x10u
+#define WLAN_LINK_CAN_STATUS_NO_MEMORY     0x20u
+
+typedef struct
+{
+  uint16_t frame_count;
+  uint8_t  status;            // WLAN_LINK_CAN_STATUS_*
+  uint8_t  reserved;
+  uint32_t dropped;           // captured frames lost (buffer full) since the bridge became active
+  uint16_t sent;
+  uint16_t rejected;
+} wlan_link_can_exchange_response_t;
+
+static_assert (sizeof(wlan_link_can_exchange_response_t) == 12, "CAN exchange response header must be 12 bytes on the wire");
 #pragma pack(pop)
 
 //!< CRC16/CCITT-FALSE (init 0xFFFF, poly 0x1021, no reflect, no final xor) - protects the frame header only

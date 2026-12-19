@@ -36,7 +36,6 @@
 #define MEASURE_GNSS_REFRESH_TIME	0
 #define ACTIVATE_USB_NMEA		1
 #define CAN_RX_ERROR_REPORT		1
-#define CRASFILE_ON_USER_RESET		1
 
 // AHRS selection (lib/NAV_Algorithms/AHRS_ins_vel.h, navigator.h)
 #define INS_VEL_2ND_AHRS		1 // run the INSLIB ins_vel Kalman AHRS
@@ -47,7 +46,7 @@
 #define RUN_MS5611_MODULE 		1
 #define RUN_PITOT_MODULE 		1
 
-#define RUN_MICROPHONE			0
+#define RUN_MICROPHONE			1 // ICS-43434 on I2S3, ENL, see documentation/microphone_ENL.md
 
 #define RUN_CAN_TESTER			0
 
@@ -74,6 +73,8 @@
 #define NMEA_LISTEN_PRIORITY		STANDARD_TASK_PRIORITY + 4
 #define BLUETOOTH_PRIORITY		STANDARD_TASK_PRIORITY + 4
 #define CAN_PRIORITY			STANDARD_TASK_PRIORITY + 4
+// above the watchdog task: keep its load low, see documentation/microphone_ENL.md
+#define MICROPHONE_PRIORITY		STANDARD_TASK_PRIORITY + 4
 #define LOGGER_PRIORITY			STANDARD_TASK_PRIORITY + 3
 #define WLAN_LINK_PRIORITY		STANDARD_TASK_PRIORITY + 3
 

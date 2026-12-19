@@ -53,6 +53,15 @@ app being installed. The SPI protocol below adds its own end-to-end CRC
 check too, so a bad transfer is caught immediately rather than only on the
 next boot.
 
+Once a complete directory scan finds no image newer than the running
+firmware (i.e. on the first boot after a successful install),
+`read_software_update()` deletes all images for this sensor (magic number +
+hardware version match) whose version is not newer than the running one -
+re-checked per file, as a WLAN upload may add a newer image meanwhile.
+The cleanup holds `fatfs_lock()` (bounded wait, skipped if busy) and is
+skipped on builds without a version tag (`GIT_TAG_DEC` = `0xffffffff`). Not done right after staging: the staging area is erased on every
+boot, so the `.bin` is the only copy left if the copy routine fails.
+
 ## Design decisions
 
 * **Reboot after a WLAN-delivered update**: the codebase's existing idiom
@@ -86,7 +95,7 @@ starts with a fixed 16-byte header, optionally followed by a payload:
 Offset  Field           Size    Note
 0x00    Frame Type      1 B     see below
 0x01    Reserved        3 B     0x00, padding for alignment
-0x04    Sequence No.    4 B     monotonically increasing, starts at 0 per session
+0x04    Sequence No.    4 B     increasing, random start per ESP32 boot (`UPLOAD_CHUNK`: chunk index)
 0x08    Payload Length  4 B     0 for control frames
 0x0C    Header CRC16    2 B     CCITT, over bytes [0x00:0x0C)
 0x0E    Reserved        2 B     0x00
@@ -108,6 +117,11 @@ Offset  Field           Size    Note
 | 0x14  | DOWNLOAD_END          | ESP32 -> STM32| none (releases the STM32-side file handle) |
 | 0x15  | DELETE_REQUEST        | ESP32 -> STM32| filename (up to 32 B, NUL-padded) |
 | 0x16  | FORMAT_REQUEST        | ESP32 -> STM32| confirmation token (4 B) |
+| 0x19  | MICROPHONE_REQUEST    | ESP32 -> STM32| none, see "Microphone levels" |
+| 0x1A  | ROOT_LIST_REQUEST     | ESP32 -> STM32| entry index (4B), as LIST_REQUEST, see "Debug page" |
+| 0x1B  | ROOT_DOWNLOAD_BEGIN   | ESP32 -> STM32| filename (48B), as DOWNLOAD_BEGIN |
+| 0x1C  | ROOT_DELETE_REQUEST   | ESP32 -> STM32| filename (48B), as DELETE_REQUEST |
+| 0x1D  | CAN_EXCHANGE          | ESP32 -> STM32| frames to send + CRC32, see "CAN bridge" |
 | 0x81  | ACK                   | STM32 -> ESP32| sequence number being acknowledged (4 B) |
 | 0x82  | NACK                  | STM32 -> ESP32| sequence number + reason code (5 B) |
 | 0x83  | DATA                  | STM32 -> ESP32| payload depends on the request being answered |
@@ -124,13 +138,14 @@ mismatch, `0x03` out-of-sequence, `0x04` SD card not available, `0x05`
 file already exists with a version >= incoming, `0x06` rejected —
 logging active (see "Logging pause"), `0x07` file not found, `0x08`
 format confirmation token mismatch, `0x0D` SD card full (upload: no room
-for the directory entry, or a short write).
+for the directory entry, or a short write), `0x0E` bad request (CAN_EXCHANGE
+length doesn't match its frame count).
 
 A failed upload chunk (or a browser that goes away mid-upload) makes the
 ESP32 send `UPLOAD_ABORT` right away, so the STM32 deletes the partial
 file and releases the SD card immediately instead of after its 30s
 session idle timeout. Before uploading, the web UI also compares the
-file size (plus a 256KB margin) with `sdFreeBytes` and refuses up front
+file size (plus a 256KB margin) with `memory.freeBytes` and refuses up front
 if it can't fit; an older ESP32 shows `0x0D` as "unknown error".
 
 Every frame carries a `Sequence No.`; upload chunks are idempotent
@@ -356,8 +371,9 @@ gated only on "not airborne" since it never touches the SD card), both
 grouped under one "Larus Sensor" device group in anticipation of other
 CAN-connected Larus devices eventually joining the same update mechanism;
 log files section (list sorted by modification date descending, with
-Download/Delete/Download-all, "Format SD card" with its own
-confirmation).
+Download/Delete/Download-all, "Format flash storage" with its own
+confirmation). The page says "flash storage" rather than "SD card":
+future hardware may have a soldered flash chip instead of the card.
 
 ### Android: web UI not reachable after an automatic connection
 
@@ -399,6 +415,112 @@ connected" was confirmed, or with mobile data switched off.
 phone, which not every Android version/browser has - `http://192.168.4.1`
 always works once the WiFi network is used.
 
+## Microphone levels
+
+Test page `/audio` of the web UI for the microphone/ENL prototype
+(documentation/microphone_ENL.md), linked from the debug page. It polls `/microphone` (JSON) every
+250 ms; each poll is one `MICROPHONE_REQUEST`, answered with the latest
+250 ms record (`wlan_link_microphone_payload_t`: ENL, status, ENL band,
+broadband, peak and third-octave band levels). `available` is 0 when the firmware has
+no microphone (`RUN_MICROPHONE` 0) or no record yet; `state` tells which
+(0 not built, 1 detecting, 2 present, 3 none detected at start-up, see
+documentation/microphone_ENL.md); `record_count` tells
+a new record from a repeated one. An older STM32 build NACKs the frame
+(`NOT_IMPLEMENTED`), which the page reports as "no microphone support".
+
+## CAN bridge
+
+WiFi clients see all CAN traffic and can send frames, e.g. with
+python-can (`interface="slcan", channel="socket://192.168.4.1:3333"`) or
+as a SocketCAN interface, so `sw_tools/can_sw_update` (`larus-fu`) can
+run over it. `192.168.4.1` is the sensor's own access point; in WiFi
+client mode use the IP shown in the web UI's Info table.
+
+Reading the bus on Linux as `can0` (`socat`, `can-utils`):
+
+```bash
+# clean up an earlier session, its can0 hangs on a dead connection
+sudo pkill slcand
+pkill socat
+sleep 1
+
+socat pty,link=/tmp/ttyLarus,raw,echo=0 tcp:192.168.4.1:3333 &
+# wait for the pty link, stop waiting if socat ended (no connection)
+while [ ! -e /tmp/ttyLarus ] && kill -0 $! 2>/dev/null; do sleep 0.1; done
+# slcand puts /dev/ in front of a path outside /dev, so pass the pty itself
+sudo slcand -o -c -s8 $(readlink -f /tmp/ttyLarus) can0
+sudo ip link set can0 up
+candump -t a can0          # cansend can0 123#112233 sends a frame
+```
+
+Only 11-bit IDs, no RTR frames. 29-bit frames on the bus are dropped by
+the STM32 CAN filter and never reach the bridge.
+
+* **ESP32** (`can_bridge.cpp`): SLCAN (Lawicel ASCII) TCP server on port
+  3333, up to 2 clients. Only the bus's own 1 Mbit/s is accepted (`S8`);
+  29-bit and RTR frames are refused. While a client is connected it sends
+  `CAN_EXCHANGE` every 10 ms, right away when frames are waiting to be
+  sent or the STM32 reports more captured frames. Sending is refused only
+  for a client opened with `L` (listen only). Output to each client goes
+  through its own 16 KB buffer (heap) to ride out WiFi stalls; when it is
+  full, received frames are dropped, the connection stays. 512 bytes of
+  it are kept for command replies; a client that doesn't read while it
+  keeps sending fills those too and is dropped. A client is also dropped
+  on a socket error or after 5 s without taking any data. Each drop is
+  logged on the serial console (`CAN bridge: client dropped, ...`).
+* **STM32** (`CAN_bridge.cpp`): captures every frame received
+  (`CAN_RX_task`) and every frame `CAN_send()` put on the bus, marked
+  `WLAN_LINK_CAN_FLAG_TX`, timestamped with the 1 ms tick, into a queue
+  of 128 frames - allocated on the first `CAN_EXCHANGE`, so the bridge
+  costs no heap unless used. Lost frames are counted (`dropped`).
+  Capturing stops 2 s after the last `CAN_EXCHANGE`; while stopped, the
+  hooks only check a flag.
+* **Sending** goes through `CAN_driver.send()`, not `CAN_send()`, so a
+  client's frames aren't echoed back (SocketCAN echoes locally already;
+  other clients don't see them). Each frame waits until all three
+  transmit mailboxes are empty: bxCAN sends pending mailboxes by ID and
+  equal IDs by mailbox number, which would reorder a sequence of frames
+  with one ID, like a `can_sw_update` block. Refused: beyond the token bucket (burst 128, one
+  `can_sw_update` block is 75 frames; 2000 frames/s), invalid ID/DLC,
+  and when the mailboxes don't empty within 10 ms (no ACK, bus off).
+  After the first refused frame the rest of the request is refused too -
+  a gap in a sequence is worse than a shorter one. The response reports
+  sent/refused counts and the reason. The ESP32 puts frames refused for
+  the rate limit back into its send queue and sends them again 10 ms later
+  (they never reached the CAN controller). It stops reading from the
+  client while its send queue (160 frames) is full, so TCP flow control
+  slows the sender down: SLCAN error replies don't help, slcand ignores
+  them, and a refused frame would be lost silently.
+* **Retries**: the ESP32 retries a failed exchange with the same
+  sequence number. The STM32 answers a retry (same sequence number and
+  request CRC) from the response still in `tx_frame_buffer`, so frames
+  aren't sent twice and captured frames of a lost response aren't lost.
+  If all retries fail the ESP32 drops the frames it tried to send.
+  The cache is kept after the 2 s capture timeout, because a retry after a
+  lost response comes only after the ESP32's 3 s response timeout. A
+  restarted ESP32 starts at a random sequence number, so it does not hit
+  the cached response of its previous session.
+
+An older STM32 build NACKs `CAN_EXCHANGE`; the ESP32 then retries once
+a second and clients see no frames.
+
+## Debug page
+
+`http://larus.local/debug` (linked as "Debug data" from the Info table
+of the main page; below the file list it links the microphone page
+`/audio` under "Audio levels")
+lists every file in the root directory of the SD card: crash and reboot
+reports (`*.CRASHDUMP`, `*.REBOOT`, `*.fNN`, trace `*.bin`), the
+configuration file and
+firmware images. Folders are skipped. Each file can be downloaded or
+deleted, and there is "Download all" and "Delete all". It uses `/files`,
+`/files/download` and `/files/delete` with `root=1`, which the ESP32 maps
+to `ROOT_LIST_REQUEST`, `ROOT_DOWNLOAD_BEGIN` and `ROOT_DELETE_REQUEST`.
+These take plain file names only (no `/`); names longer than the 47
+characters of the wire format are not listed. Like the log files, the
+page needs logging stopped. An older STM32 build NACKs the new frames, and
+the page reports that the listing failed.
+
 ## WiFi client mode
 
 `wifi_config.{h,cpp}`: lets the sensor join an existing WiFi network as a
@@ -416,7 +538,7 @@ network can't be reached at boot, is lost later for more than
 `STA_LOST_GRACE_MS` (10s), or a background retry attempt
 (`STA_RETRY_INTERVAL_MS`, 60s) times out (`STA_RETRY_CONNECT_TIMEOUT_MS`,
 8s). Once connected as a client, the web UI and the NMEA TCP bridge move
-to whatever IP that network assigns (`/status`'s `wifiIp`) - no longer
+to whatever IP that network assigns (`/status`'s `wifi.ip`) - no longer
 the fixed `192.168.4.1`.
 
 The web UI is also reachable as `http://larus.local`, on either the
@@ -427,22 +549,46 @@ responder bound to the old one stops working. On a network shared by
 several sensors, only one can hold that name at a time - client OS
 support for mDNS (`.local` resolution) varies.
 
-### Access point auto-off
+As a client, the sensor sends the AP SSID with `-` for `_` as its DHCP
+hostname (`Larus_8948` -> `Larus-8948`, `setupWifi()`), so the router's
+device list names each sensor the way its WiFi label does, instead of
+the ESP32 core's default `esp32-<MAC>`.
 
-Optional power saving (web UI "Access point auto-off" section,
-`POST /wifi/ap_auto_off`, `enabled` = 0/1, persisted in NVS as
-`apautooff`, applied immediately without a restart): in access point
+### WiFi to Bluetooth handover
+
+Restores the pre-WLAN-link default of Bluetooth for NMEA: in access point
 mode, once `WiFi.softAPgetStationNum()` has been 0 for 5 minutes
-(`AP_AUTO_OFF_IDLE_MS`), the radio
-is switched off (`WIFI_OFF`). Any associated station keeps the AP alive,
-whether or not it talks to the web server or the TCP bridges. Never
-applies while joined to a client network. With a client network
-configured, background retries continue STA-only (no AP) while the AP is
-off; a successful join proceeds as usual, and losing that network later
-brings the AP back up. Otherwise the AP only returns after a restart.
-The periodic background retry of a configured-but-absent client network
-restarts the AP each time, but deliberately doesn't reset the idle timer
-(it used to, which kept the AP from ever switching off in that case).
+(`AP_IDLE_TO_BLUETOOTH_MS`, `wifi_config.cpp`; counted from boot or from
+the last station leaving), WiFi is switched off (`WIFI_OFF`, mode
+`WIFI_CONFIG_MODE_OFF`) and the UART bridge continues over Bluetooth
+Classic SPP (`BluetoothSerial`, `uart_bridge.cpp`), advertised under the
+AP SSID. Any associated station keeps WiFi alive, whether or not it talks
+to the web server or the TCP bridges. Never applies while joined to a
+client network. Final until restart: no background client-network
+retries while Bluetooth is active. The periodic retry of a
+configured-but-absent client network deliberately doesn't reset the idle
+timer.
+
+A failed Bluetooth start is retried every 30 s. UART -> Bluetooth data
+goes through a ring buffer drained by its own task (`btTxTask`, both
+statically allocated, so they can't fail to be created), so a
+peer that stops reading only loses Bluetooth data and never delays the
+RS232 echo.
+
+Optional "Keep WiFi on" (web UI "Bluetooth" section, `POST
+/wifi/always_on`, `enabled` = 0/1, persisted in NVS as `wifialwayson`,
+default off, applied immediately without a restart) disables the
+handover.
+
+Bluetooth data paths match the old sketch: received data goes to the
+RS232 and STM32 UARTs (not the debug console), data from every UART goes
+to the Bluetooth client. This replaces the former optional "Access point
+auto-off" (radio off after the same idle time; `apautooff` NVS key is now
+ignored).
+
+Size: with `BluetoothSerial` the app is ~1.77 MB of the 1.9 MB
+`min_spiffs` OTA slot (esp32 core 3.3.12). `BluetoothSerial` is deprecated
+in the esp32 core and won't be enabled by default from core 4.0.
 
 ## AP identity: SSID and password
 
@@ -479,18 +625,65 @@ both `uSD_handler_task` (flight logging) and `wlan_link_handler_task`
   the lock privately and is the only way to reach FatFs:
   `fatfs_lock()`/`fatfs_unlock()` (unbounded wait for `uSD_handler_task`;
   500ms timeout -> `WLAN_NACK_SD_CARD_BUSY` for `wlan_link_handler_task`,
-  held for a whole session, not per-chunk), and `fatfs_lock_best_effort()`
-  (bounded 2.5s, used only by `write_crash_dump()`, which can't wait
-  unboundedly if the lock's holder is the task that just crashed).
-* Crash dumps vs. WLAN sessions: an upload/download session holds the lock
-  for its whole duration, so `write_crash_dump()` used to time out and
-  race the download prefetch task on FatFs/SDIO — the `*.RESET` /
-  `*.CRASHDUMP` file was then silently missing. `wlan_link_handler_task`
-  now checks `crashfile` once per request (at most every
-  `WLAN_LINK_HEADER_TIMEOUT_MS`), ends any session — releasing the lock —
-  and suspends itself; the 2.5s crash-dump timeout covers that interval.
-  If the WLAN task itself is the one that crashed, the dump falls back to
-  the old unlocked best-effort write.
+  held for a whole session, not per-chunk).
+* Crash dumps: `write_crash_dump()` no longer touches the SD card. It saves
+  the crash information (cause, task, registers, state) in NoInit CCM RAM
+  (`noinit_crash_report`, `STM32F407VGTX_FLASH.ld`) and resets at once. A
+  WLAN session holds the FatFs lock for its whole duration, and writing
+  the dump next to it left empty `*.RESET`/`*.CRASHDUMP` files. After the
+  warm reset, `uSD_handler_task` writes the files right after mounting the
+  card (`write_pending_crash_report()`), together with the trace buffer
+  `myTraceBuffer`, which lives in the same NoInit section. Tracing stays
+  stopped from the crash until then and restarts afterwards. A report
+  carries a firmware ID and a checksum, so random RAM content after a power-on
+  reset or a report from another firmware build is ignored.
+  The files are named after the GNSS time of the crash. Without a fix
+  (a crash shortly after a reset) the time is estimated from the previous
+  report plus the uptime, and the report says so (`Time:` line); with no
+  previous report it is `000000_000000`. A later report with the same time
+  overwrites the earlier one.
+  Intentional resets (firmware update via WLAN or from the SD card, SD
+  card inserted, CAN reset command) go through `reset_by_watchdog()` or set
+  `user_reset_reason` and are written as `*.REBOOT` with a `Reboot:` line
+  naming the reason. `*.CRASHDUMP` is only written for a real fault
+  (exception, failed assertion, watchdog timeout). Firmware before this
+  change named intentional resets `*.CRASHDUMP` and crashes `*.RESET`.
+  A firmware update writes its `*.REBOOT` (text only, no trace) before
+  the reset, as the report in RAM is dropped by the new firmware (other
+  firmware ID). The WLAN path writes it through `upload.file`: a `FIL` on
+  the WLAN task stack would be in CCM RAM, which the SD DMA cannot read
+  (the write hung for 30 s and left an empty file). A report that still waits for the SD card is not
+  overwritten by a later reset: after a crash without a card, the reset
+  on inserting it keeps the crash report.
+  The report is saved in RAM right where the fault is detected: in the
+  exception handler, the watchdog early-wakeup interrupt and `ASSERT()`
+  (`secure_crash_report()`, some 20-30 us). So it survives the reset even
+  if no task runs any more, e.g. after a fault in `uSD_handler_task`, with
+  `uSD_handler_task` blocked or with the scheduler suspended. These paths
+  call no MPU-wrapped FreeRTOS API: raising the privilege by SVC is not
+  allowed in a HardFault. Interrupted data (state vector, observations)
+  may be half updated. Not covered: a hang in an ISR or with interrupts
+  masked (the WWDG interrupt has the lowest priority, so it never runs),
+  a lockup, power loss.
+  Each boot that starts writing a report counts an attempt in the report.
+  If writing crashes or hangs the system, the next boot tries again, at
+  most twice; then the report is dropped instead of looping through resets.
+
+### SD card driver
+
+`HAL_SD_ReadBlocks_DMA()` starts the DMA and the data path, sends the read
+command and then polls for its response flag. If the calling task is
+preempted for longer than the data transfer (about 1 ms for a 4 KB chunk),
+the DMA completion interrupt runs first: it sends CMD12 and clears all
+command flags, and the HAL polls on for up to `SDIO_CMDTIMEOUT` (5 s) at
+the task's priority. With the download prefetch or WLAN task (above the
+watchdog task) this starved the watchdog and reset the sensor, during long
+downloads and, as the ESP32 retried, in a reset loop. Higher-priority
+tasks such as the microphone task made the preemption more likely.
+`bsp_driver_sd.c` therefore suspends the scheduler for the command phase
+of a read (typically 20-50 us, interrupts stay enabled; the worst case is
+in the comment there). Writes need no lock: `HAL_SD_WriteBlocks_DMA()`
+reads the command response before it starts the DMA.
 
 **Simplifying assumption**: the SD card stays inserted for the whole
 session — `wlan_link_handler_task` degrades reasonably if not (checks

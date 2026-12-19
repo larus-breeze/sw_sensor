@@ -362,6 +362,13 @@ restart:
 
   sd_card_mounted = true;
 
+  if (crash_report_pending ()) // saved by write_crash_dump() before the last reset
+    {
+      fatfs_lock ();
+      write_pending_crash_report ();
+      fatfs_unlock ();
+    }
+
   // LED on to signal "uSD active"
   HAL_GPIO_WritePin (LED_STATUS1_GPIO_Port, LED_STATUS2_Pin, GPIO_PIN_SET);
 
@@ -371,9 +378,11 @@ restart:
       // watchdog is already armed and the copy routine doesn't feed it.
       // Reset instead; jump_to_pending_flash_update_if_any() picks it up
       // next boot, before the watchdog is armed again.
-      user_initiated_reset = true;
-      while (true)
-	;
+      fatfs_lock ();
+      FIL report_file; // uSD task stack: in RAM, not CCM
+      write_reboot_report ("firmware update from the SD card", report_file);
+      fatfs_unlock ();
+      reset_by_watchdog( "firmware update from the SD card");
       }
 
   // read configuration file if it is present on the SD card
@@ -423,12 +432,20 @@ restart:
       // Waits here while logging_paused_by_user is set - see "Logging pause",
       // documentation/wlan_link.md - and between free-space re-checks.
       uint8_t consecutive_not_detected = 0;
+      bool was_airborne = is_airborne();
       while( logging_paused_by_user or (sd_full_retry_iterations > 0))
 	{
-    --sd_full_retry_iterations;
+	  if( sd_full_retry_iterations > 0)
+	    --sd_full_retry_iterations;
 
 	  if( crashfile)
 	    write_crash_dump( user_initiated_reset);
+
+	  // A forgotten pause must not cost the next flight: clear it at takeoff.
+	  bool airborne_now = is_airborne();
+	  if( airborne_now && ! was_airborne)
+	    logging_paused_by_user = false;
+	  was_airborne = airborne_now;
 
 	  // Detects the card being pulled while grounded. fatfs_lock()
 	  // first so an in-flight wlan_link_handler_task FatFs call
@@ -585,6 +602,17 @@ void sync_logger(void)
 
 extern RestrictedTask amok_running_task_killer;
 
+//!< Freezes the trace and saves the crash report where the fault is detected:
+//!< it survives the reset even if uSD_handler_task never gets to
+//!< write_crash_dump(), see secure_crash_report(). Privileged contexts only.
+static void stop_trace_and_secure_report (void)
+{
+#if configUSE_TRACE_FACILITY
+  vTraceStop();
+#endif
+  secure_crash_report (user_initiated_reset);
+}
+
 //!< ASSERT() calls this from task or ISR context (e.g. spi.cpp's SPI2 DMA
 //!< IRQs). __get_IPSR() tells the contexts apart, since the
 //!< notify_give()+suspend() path below isn't ISR-safe.
@@ -598,6 +626,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   if (__get_IPSR() != 0) // interrupt/exception context - already privileged
     {
     register_dump.active_TCB = pxCurrentTCB;
+    stop_trace_and_secure_report ();
     uSD_handler_task.notify_give_from_ISR();
     amok_running_task_killer.resume_from_ISR();
     return;
@@ -607,6 +636,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   // faults before the real ASSERT() location is recorded.
   acquire_privileges();
   register_dump.active_TCB = pxCurrentTCB;
+  stop_trace_and_secure_report ();
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
   uSD_handler_task.notify_give();
   suspend();
@@ -614,6 +644,15 @@ extern "C" void emergency_write_crashdump( char * file, int line)
 
 COMMON bool watchdog_has_been_triggered = false;
 COMMON bool user_initiated_reset = false;
+COMMON const char * user_reset_reason = 0;
+
+void reset_by_watchdog( const char *reason)
+{
+  user_reset_reason = reason;
+  user_initiated_reset = true;
+  while( true)
+    ; // starve the watchdog task, the WWDG resets the system
+}
 
 //!< helper task to stop everything and launch emergency logging
 void kill_amok_running_task( void *)
@@ -652,6 +691,7 @@ extern "C" void finish_crash_handling( void)
   // remember what happened
   crashfile=(char *)"EXCEPTION";
   crashline=0;
+  stop_trace_and_secure_report ();
 
   // triggger error logging
   uSD_handler_task.notify_give_from_ISR();
@@ -661,12 +701,20 @@ extern "C" void finish_crash_handling( void)
 //!< this function is called if the watchdog has been woken up
 extern "C" void handle_watchdog_trigger( void)
 {
+#if configUSE_TRACE_FACILITY
+  // Freeze the trace ring buffer now: write_crash_dump() only stops it
+  // after the crash handling has run for a while, and by then the events
+  // leading up to the watchdog trigger have been overwritten.
+  vTraceStop();
+#endif
+
   extern void * pxCurrentTCB;
   register_dump.active_TCB = pxCurrentTCB;
 
   // remember what happened
   crashfile=(char *)"WATCHDOG";
   crashline=0;
+  secure_crash_report (user_initiated_reset); // trace stopped above already
 
   watchdog_has_been_triggered = true;
 
