@@ -13,9 +13,14 @@ bool flexible_log_file_implementation_t::open (char *file_name)
   fresult = f_open (&out_file, (const TCHAR*)file_name, FA_CREATE_ALWAYS | FA_WRITE);
   if( fresult == FR_OK)
     {
-      file_is_open = true;
       write_pointer = buffer;
       status = FILLING_LOW;
+
+      // every log file starts with the format version, also the ones opened after a landing
+      uint32_t version = FLEXIBLE_LOG_FILE_FORMAT_VERSION;
+      flexible_log_file_t::append_record( FILE_FORMAT_VERSION, &version, 1, FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+
+      file_is_open = true; // last: from now on the communicator appends its records
       return true;
     }
   return false;
