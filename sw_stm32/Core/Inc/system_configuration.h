@@ -46,7 +46,7 @@
 #define RUN_MS5611_MODULE 		1
 #define RUN_PITOT_MODULE 		1
 
-#define RUN_MICROPHONE			1 // ICS-43434 on I2S3, ENL, see documentation/microphone_ENL.md
+#define RUN_MICROPHONE			0 // ICS-43434 on I2S3, ENL, see documentation/microphone_ENL.md
 
 #define RUN_CAN_TESTER			0
 
