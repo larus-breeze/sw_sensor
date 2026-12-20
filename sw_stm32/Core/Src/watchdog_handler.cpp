@@ -58,7 +58,11 @@ void initialize_watchdog(void)
   __HAL_RCC_WWDG_CLK_ENABLE();
   WwdgHandle.Instance = WWDG;
   WwdgHandle.Init.Prescaler = WWDG_PRESCALER_8;
-  WwdgHandle.Init.Window = 0x60;
+  // Window disabled (= max): the refresh period (see watchdog_runnable) is short
+  // compared to the ~49 ms early-wakeup timeout, so the counter is still well above
+  // the old 0x60 window at refresh time. The window check only guards against
+  // refreshing too early, which never happens with the fixed vTaskDelayUntil cadence.
+  WwdgHandle.Init.Window = 0x7F;
   WwdgHandle.Init.Counter = 127;
   WwdgHandle.Init.EWIMode=WWDG_EWI_ENABLE;
 
@@ -68,6 +72,13 @@ void initialize_watchdog(void)
   if (HAL_WWDG_Init (&WwdgHandle) != HAL_OK)
     Error_Handler ();
 }
+
+// Counts early-wakeup interrupts of an ongoing hang. Reset to 0 by the watchdog
+// task on every refresh (see below), so only ~100 CONSECUTIVE missed refreshes
+// (a real ~5 s hang) reset the MCU. Without the reset it accumulated sporadic
+// late refreshes over the whole session and eventually reset a healthy system.
+// In COMMON (like WwdgHandle) so the unprivileged watchdog task may write it.
+COMMON volatile unsigned watchdog_counter = 0;
 
 void watchdog_runnable (void*)
 {
@@ -84,7 +95,10 @@ void watchdog_runnable (void*)
   bool sd_was_plugged = SD_is_plugged_in();
 
   uint8_t rythm = 0;
-  for (synchronous_timer t (40); true;)
+  // 20 ms refresh vs. the ~49 ms early-wakeup timeout leaves ~29 ms of slack, so
+  // ordinary scheduling jitter of this low-priority task never trips the watchdog;
+  // only a genuine >~29 ms starvation does. (Was 40 ms -> only ~9 ms slack.)
+  for (synchronous_timer t (20); true;)
     {
       t.sync ();
       if( (++rythm & 0x0f) ==0)
@@ -99,6 +113,7 @@ void watchdog_runnable (void*)
 	watchdog_min = watchdog_actual;
 #endif
       HAL_WWDG_Refresh (&WwdgHandle);
+      watchdog_counter = 0; // the task is alive: clear any accumulated late-refresh count
 
       if( (false == sd_was_plugged) && SD_is_plugged_in())
 	reset_by_watchdog( "SD card inserted");
@@ -111,7 +126,6 @@ COMMON RestrictedTask watchdog_handler ( watchdog_runnable, "WATCHDOG", configMI
 
 extern "C" void handle_watchdog_trigger( void);
 
-unsigned watchdog_counter = 0;
 void HAL_WWDG_EarlyWakeupCallback(WWDG_HandleTypeDef *handle)
 {
   ++watchdog_counter;	// give time for the uSD system to record the crash

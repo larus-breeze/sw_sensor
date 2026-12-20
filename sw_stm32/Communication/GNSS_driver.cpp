@@ -148,6 +148,12 @@ void USART_3_runnable (void *GNSS_type)
 
   volatile HAL_StatusTypeDef result;
 
+  // Edge-triggered GNSS-link reporting: emit ONE debug event when the receiver
+  // stops delivering buffers and ONE when it recovers, instead of flooding the
+  // log (and adding scheduling jitter) with a timeout event every ~250 ms. Weak
+  // indoor reception previously produced hundreds of GNSS_TIMEOUT events.
+  bool gnss_link_lost = false;
+
   if( gnss == GNSS_F9P_F9P)
     {
 	HAL_UART_Transmit_IT (&huart3, (uint8_t *)config_message_0, sizeof(config_message_0));
@@ -184,7 +190,11 @@ void USART_3_runnable (void *GNSS_type)
       if (notify_result != pdTRUE)
 	{
 	  HAL_UART_Abort (&huart3);
-	  signal_debug_event( GNSS_TIMEOUT_HALF, notify_result & 0xffff);
+	  if( ! gnss_link_lost)
+	    {
+	      gnss_link_lost = true;
+	      signal_debug_event( GNSS_TIMEOUT_HALF, notify_result & 0xffff);
+	    }
 	  continue;
 	}
       // wait for transfer complete interrupt
@@ -194,7 +204,11 @@ void USART_3_runnable (void *GNSS_type)
       if (notify_result != pdTRUE)
 	{
 	  HAL_UART_Abort (&huart3);
-	  signal_debug_event( GNSS_TIMEOUT_FULL, notify_result & 0xffff);
+	  if( ! gnss_link_lost)
+	    {
+	      gnss_link_lost = true;
+	      signal_debug_event( GNSS_TIMEOUT_FULL, notify_result & 0xffff);
+	    }
 	  continue;
 	}
 
@@ -223,6 +237,11 @@ void USART_3_runnable (void *GNSS_type)
 	  signal_debug_event( (debug_points)GNSS_DATA_ERROR, result & 0xffff);
 	}
 #endif
+      if( gnss_link_lost) // the receiver delivers buffers again
+	{
+	  gnss_link_lost = false;
+	  signal_debug_event( GNSS_RECOVERED);
+	}
       GNSS_new_data_ready.set();
     }
 }
