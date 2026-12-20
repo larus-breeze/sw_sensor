@@ -193,6 +193,8 @@ def main():
     ap.add_argument("--warn-usage", type=float, default=90.0, help="report regions above this usage in percent")
     ap.add_argument("--fail-usage", action="append", default=[], metavar="REGION=PERCENT",
                     help="fail if a memory region is used above PERCENT, e.g. FLASH=95")
+    ap.add_argument("--callgraph", action="store_true",
+                    help="also write call graphs (*.ci) for check_stack_usage.py")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
     args = ap.parse_args()
 
@@ -210,6 +212,8 @@ def main():
 
     target = cfg.target_flags()
     extra = [f for f in CUBEIDE_ST_ONLY if supported(f)]
+    if args.callgraph:
+        extra.append("-fcallgraph-info=su")
     sources = cfg.sources()
 
     def build(rel):
