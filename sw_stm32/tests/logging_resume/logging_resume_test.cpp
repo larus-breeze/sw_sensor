@@ -85,6 +85,8 @@ bool ensure_EEPROM_parameter_integrity (void) { return true; }
 uint32_t wlan_link_crc32_hw_compute (const uint8_t *, uint32_t) { return 0; }
 bool read_software_update (void) { return false; }
 void write_crash_dump (bool) { abort (); }
+void record_backtrace_here (void) {}
+void record_interrupted_task (void) {}
 bool crash_report_pending (void) { return false; }
 void write_pending_crash_report (void) {}
 void write_reboot_report (const char *, FIL &) {}
