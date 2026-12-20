@@ -108,7 +108,12 @@ DMA1_Stream1_IRQHandler (void)
   portEND_SWITCHING_ISR(HigherPriorityTaskWoken);
 }
 
-uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE];
+// The USART3 task maps this buffer as a read-only MPU region of
+// USART_3_RX_BUFFER_SIZE_ROUND_UP bytes. The array must fill the whole region:
+// otherwise the linker places other variables (e.g. SystemTicks) into the tail,
+// and every write to them faults while the USART3 task is running.
+static_assert( USART_3_RX_BUFFER_SIZE <= USART_3_RX_BUFFER_SIZE_ROUND_UP, "USART3 RX buffer exceeds its MPU region");
+uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE_ROUND_UP];
 
 #if MEASURE_GNSS_REFRESH_TIME
 uint64_t getTime_usec(void);
