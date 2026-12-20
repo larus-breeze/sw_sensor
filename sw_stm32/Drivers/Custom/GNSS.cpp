@@ -128,11 +128,8 @@ COMMON float delta_t;
 
 GNSS_Result GNSS_type::update(const uint8_t * data)
 {
-	if( *(uint32_t *)data != PVT_PREAMBLE) // heading record first
-	  {
-	    signal_GNSS_log_event( (data[2] << 8) | data[3] );
-	    return GNSS_ERROR_1;
-	  }
+	if( *(uint32_t *)data != PVT_PREAMBLE) // misaligned buffer or heading record first
+	  return GNSS_ERROR_1; // the GNSS driver logs the leading bytes once per error streak
 
 	if (!checkSumCheck(data + 2, sizeof(uBlox_pvt)))
 	  {
@@ -212,8 +209,11 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 
 GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 {
-	if( *(uint32_t *)data != DAHEADING_PREAMBLE) // heading record first
+	if( *(uint32_t *)data != DAHEADING_PREAMBLE) // heading record not where expected
+	  {
+	    coordinates.sat_fix_type &= ~SAT_HEADING; // do not keep the previous epoch's heading
 	    return GNSS_ERROR_3;
+	  }
 
 	if ( not checkSumCheck(data + 2, sizeof(uBlox_DAHEADING)))
 	  {
@@ -266,8 +266,11 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 
 GNSS_Result GNSS_type::update_delta_F9x(const uint8_t * data)
 {
-	if( *(uint32_t *)data != RELPOSNED_PREAMBLE) // heading record first
+	if( *(uint32_t *)data != RELPOSNED_PREAMBLE) // heading record not where expected
+	  {
+	    coordinates.sat_fix_type &= ~SAT_HEADING; // do not keep the previous epoch's heading
 	    return GNSS_ERROR_5;
+	  }
 
 	if (!checkSumCheck(data + 2, sizeof(uBlox_relpos_NED)))
 	  {
