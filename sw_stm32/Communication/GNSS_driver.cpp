@@ -108,10 +108,10 @@ DMA1_Stream1_IRQHandler (void)
   portEND_SWITCHING_ISR(HigherPriorityTaskWoken);
 }
 
-// The USART3 task maps this buffer as a read-only MPU region of
-// USART_3_RX_BUFFER_SIZE_ROUND_UP bytes. The array must fill the whole region:
-// otherwise the linker places other variables (e.g. SystemTicks) into the tail,
-// and every write to them faults while the USART3 task is running.
+// The whole MPU region (USART_3_RX_BUFFER_SIZE_ROUND_UP, read-only also for
+// privileged code, see communicator.cpp): no other object may share it, or
+// writing that object while the region is active raises a MemManage fault
+// (e.g. SystemTicks, written by SysTick while the USART3 task runs).
 static_assert( USART_3_RX_BUFFER_SIZE <= USART_3_RX_BUFFER_SIZE_ROUND_UP, "USART3 RX buffer exceeds its MPU region");
 uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE_ROUND_UP];
 
