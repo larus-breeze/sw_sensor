@@ -1,0 +1,6 @@
+// Renode platform for the start-up test (scripts/renode_smoke_test.py):
+// Renode's STM32F4 platform plus the 64 KB CCM RAM the firmware uses.
+using "platforms/cpus/stm32f4.repl"
+
+ccm: Memory.MappedMemory @ sysbus 0x10000000
+    size: 0x10000
