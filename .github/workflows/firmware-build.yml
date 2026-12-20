@@ -126,9 +126,14 @@ jobs:
           echo "$HOME/arm-gnu-toolchain/bin" >> $GITHUB_PATH
           export PATH="$HOME/arm-gnu-toolchain/bin:$PATH"
           # pack.py takes the ELF from Release/
-          python3 sw_stm32/scripts/ci_build.py --build-dir "$PWD/sw_stm32/Release" --json summary.json --fail-usage FLASH=100 --fail-usage RAM=100
+          python3 sw_stm32/scripts/ci_build.py --build-dir "$PWD/sw_stm32/Release" --json summary.json --fail-usage FLASH=100 --fail-usage RAM=100 --callgraph
           pip install -r sw_stm32/scripts/requirements.txt
           python3 sw_stm32/scripts/pack.py
+
+      # Worst-case stack of the checked tasks from the call graph (#331)
+      - name: Stack usage
+        shell: bash # -o pipefail: tee must not hide a failed check
+        run: python3 sw_stm32/scripts/check_stack_usage.py sw_stm32/Release | tee stack_usage.txt
 
       - name: Cache Renode
         id: renode-cache
@@ -180,6 +185,7 @@ jobs:
             images/
             sw_stm32/Release/sw_sensor.map
             sw_stm32/Release/compile.log
+            stack_usage.txt
             renode.txt
             summary.json
             base.json

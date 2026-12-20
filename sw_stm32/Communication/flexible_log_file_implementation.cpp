@@ -20,10 +20,16 @@ bool flexible_log_file_implementation_t::open (char *file_name)
       uint32_t version = FLEXIBLE_LOG_FILE_FORMAT_VERSION;
       flexible_log_file_t::append_record( FILE_FORMAT_VERSION, &version, 1, FLEXIBLE_LOG_FILE_FORMAT_VERSION);
 
-      // FreeRTOS heap status, read by the (privileged) uSD task
+      // FreeRTOS heap status. The uSD task runs unprivileged here, but the
+      // heap (CCM) and vTaskSuspendAll() need privileges: raise them for the snapshot.
       static_assert( sizeof( HeapStats_t) == 7 * sizeof( uint32_t), "MEMORY_STATUS record layout changed");
       HeapStats_t heap_stats;
+      bool was_unprivileged = (__get_CONTROL() & CONTROL_nPRIV_Msk) != 0;
+      if( was_unprivileged)
+	acquire_privileges();
       vPortGetHeapStats( &heap_stats);
+      if( was_unprivileged)
+	drop_privileges();
       flexible_log_file_t::append_record( MEMORY_STATUS, (uint32_t *)&heap_stats, sizeof( heap_stats) / sizeof( uint32_t), FLEXIBLE_LOG_FILE_FORMAT_VERSION);
 
       file_is_open = true; // last: from now on the communicator appends its records

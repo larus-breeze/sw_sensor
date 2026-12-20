@@ -177,7 +177,10 @@
 /  arbitrary physical drive and partition listed in the VolToPart[]. Also f_fdisk()
 /  funciton will be available. */
 #define _MIN_SS    512  /* 512, 1024, 2048 or 4096 */
-#define _MAX_SS    2048 /* 512, 1024, 2048 or 4096 */
+#define _MAX_SS    512  /* 512, 1024, 2048 or 4096 */
+/* Larus: SD cards always have 512-byte sectors. 2048 (CubeMX default) put a
+/  2 KB sector buffer into every FIL and FATFS object and overflowed the 8 KB
+/  uSD task stack into the COM task stack. NOTE: CubeMX regeneration resets this. */
 /* These options configure the range of sector size to be supported. (512, 1024,
 /  2048 or 4096) Always set both 512 for most systems, all type of memory cards and
 /  harddisk. But a larger value may be required for on-board flash memory and some

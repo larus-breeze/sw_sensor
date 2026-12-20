@@ -80,7 +80,7 @@ bool sd_card_has_room_for_logging (void)
   FATFS *fs = NULL;
   if ((f_getfree ("", &free_clusters, &fs) != FR_OK) || (fs == NULL))
     return true;
-  uint64_t free_bytes = (uint64_t) free_clusters * fs->csize * fs->ssize;
+  uint64_t free_bytes = (uint64_t) free_clusters * fs->csize * FATFS_SECTOR_SIZE (fs);
   return free_bytes >= LOGGING_MIN_FREE_BYTES;
 }
 
@@ -91,6 +91,35 @@ extern DMA_HandleTypeDef hdma_sdio_tx;
 extern uint64_t FAT_time; //!< DOS FAT time for file usage
 
 extern RestrictedTask uSD_handler_task;
+
+//!< HAL_SD_Init() -> SD_PowerON() busy-waits for the card's ACMD41 "ready",
+//!< which takes up to 1 s after power-up (SD spec). Above the watchdog task
+//!< (uSD task: LOGGER_PRIORITY) that starved the WWDG: a WATCHDOG crash dump
+//!< in task uSD on the first boot after power-up / card insertion. Run it
+//!< below the watchdog task, as the flash programming in read_software_update().
+static HAL_StatusTypeDef SD_init_below_watchdog (void)
+{
+  UBaseType_t priority = uxTaskPriorityGet (NULL);
+  if (priority >= WATCHDOG_TASK_PRIORITY)
+    vTaskPrioritySet (NULL, WATCHDOG_TASK_PRIORITY - 1);
+  HAL_StatusTypeDef result = HAL_SD_Init (&hsd);
+  if (priority >= WATCHDOG_TASK_PRIORITY)
+    vTaskPrioritySet (NULL, priority);
+  return result;
+}
+
+//!< Replaces the __weak CubeMX version (bsp_driver_sd.c), called by FatFs
+//!< when it mounts the card: same code, HAL_SD_Init() below the watchdog.
+extern "C" uint8_t BSP_SD_Init (void)
+{
+  if (BSP_SD_IsDetected () != SD_PRESENT)
+    return MSD_ERROR;
+  if (SD_init_below_watchdog () != HAL_OK)
+    return MSD_ERROR;
+  if (HAL_SD_ConfigWideBusOperation (&hsd, SDIO_BUS_WIDE_4B) != HAL_OK)
+    return MSD_ERROR;
+  return MSD_OK;
+}
 
 //!< Mirrors the copy routine's own pre-jump check (magic/CRC layout shared
 //!< with pack.py), so a staged image with a valid magic/version but a
@@ -275,6 +304,17 @@ static void erase_flash_staging_area_if_needed (void)
     HAL_GPIO_WritePin (LED_ERROR_GPIO_Port, LED_ERROR_Pin, GPIO_PIN_SET);
 }
 
+//! Own function, not inlined: the FIL (with its _MAX_SS sector buffer) then
+//! only occupies the uSD task stack while the report is written, instead of
+//! for the whole lifetime of uSD_handler_runnable().
+static void __attribute__((noinline)) write_firmware_update_reboot_report (void)
+{
+  fatfs_lock ();
+  FIL report_file; // uSD task stack: in RAM, not CCM
+  write_reboot_report ("firmware update from the SD card", report_file);
+  fatfs_unlock ();
+}
+
 //!< this executable takes care of all uSD reading and writing
 void uSD_handler_runnable (void*)
 {
@@ -335,7 +375,7 @@ restart:
     }
 
   delay(500); // ensure that there is some wait time after inserting a sd-card
-  HAL_StatusTypeDef hresult = HAL_SD_Init (&hsd);
+  HAL_StatusTypeDef hresult = SD_init_below_watchdog ();
   if( hresult != HAL_OK)
     goto restart;
 
@@ -378,10 +418,7 @@ restart:
       // watchdog is already armed and the copy routine doesn't feed it.
       // Reset instead; jump_to_pending_flash_update_if_any() picks it up
       // next boot, before the watchdog is armed again.
-      fatfs_lock ();
-      FIL report_file; // uSD task stack: in RAM, not CCM
-      write_reboot_report ("firmware update from the SD card", report_file);
-      fatfs_unlock ();
+      write_firmware_update_reboot_report ();
       reset_by_watchdog( "firmware update from the SD card");
       }
 
@@ -398,13 +435,12 @@ restart:
 
   delay( 100); // give communicator a moment to initialize
 
-  FIL the_file;
-
-  fresult = f_open (&the_file, (char *)"sensor.readings", FA_READ);
-  dump_sensor_readings = (fresult == FR_OK);
-  f_close( &the_file); // as this is just a dummy file
-
+  // "sensor.readings" is just a dummy file: its presence enables the dump.
+  // f_stat() instead of f_open(): a FIL holds a _MAX_SS (512 byte) sector buffer.
   FILINFO filinfo;
+  fresult = f_stat ("sensor.readings", &filinfo);
+  dump_sensor_readings = (fresult == FR_OK) && ((filinfo.fattrib & AM_DIR) == 0);
+
   fresult = f_stat("logger", &filinfo);
   if( (fresult != FR_OK) || ((filinfo.fattrib & AM_DIR)==0))
     while( 1)
@@ -626,6 +662,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   if (__get_IPSR() != 0) // interrupt/exception context - already privileged
     {
     register_dump.active_TCB = pxCurrentTCB;
+    record_backtrace_here ();
     stop_trace_and_secure_report ();
     uSD_handler_task.notify_give_from_ISR();
     amok_running_task_killer.resume_from_ISR();
@@ -636,6 +673,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   // faults before the real ASSERT() location is recorded.
   acquire_privileges();
   register_dump.active_TCB = pxCurrentTCB;
+  record_backtrace_here ();
   stop_trace_and_secure_report ();
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
   uSD_handler_task.notify_give();
@@ -710,6 +748,7 @@ extern "C" void handle_watchdog_trigger( void)
 
   extern void * pxCurrentTCB;
   register_dump.active_TCB = pxCurrentTCB;
+  record_interrupted_task (); // where the task starving the watchdog was busy
 
   // remember what happened
   crashfile=(char *)"WATCHDOG";

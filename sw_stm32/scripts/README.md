@@ -43,6 +43,23 @@ Each run uploads test images named after the commit (`GIT_COMMIT_HASH`):
 not releases. A fork can test the STM32CubeIDE build with its own copy of
 the image: set `CUBEIDE_CI` to `true` and `CUBEIDE_IMAGE` to the image.
 
+## Stack usage check
+`check_stack_usage.py` computes the worst-case stack usage of tasks from the
+call graphs gcc writes with `-fcallgraph-info=su` (`ci_build.py
+--callgraph`) and compares it with the size of each task's stack buffer in
+the ELF file. The CI build runs it after `ci_build.py` and fails if less
+than 512 bytes would stay free (#331):
+
+    python3 scripts/ci_build.py --callgraph
+    python3 scripts/check_stack_usage.py Release-ci
+
+Checked tasks are listed in `TASKS` (so far the uSD task). The analysis
+cannot see calls through function pointers and virtual functions; the
+FatFs disk driver calls are added by hand (`INDIRECT_CALLS`), other
+indirect calls and functions without stack information (libc, libgcc) are
+listed in the output. The host test `tests/stack_usage` checks the script
+itself.
+
 ## Start-up test in Renode
 renode_smoke_test.py starts the firmware in the
 [Renode](https://renode.io) emulator (STM32F4 platform plus CCM RAM,

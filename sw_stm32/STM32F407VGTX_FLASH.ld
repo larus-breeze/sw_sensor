@@ -108,6 +108,9 @@ SECTIONS
   /* Constant data into "FLASH" Rom type memory */
   .rodata :
   {
+    /* end of all code, including the orphan section freertos_system_calls
+       placed after .text: upper limit of the crash back-trace (emergency.c) */
+    __code_end__ = .;
     . = ALIGN(4);
     *(.rodata)         /* .rodata sections (constants, strings, etc.) */
     *(.rodata*)        /* .rodata* sections (constants, strings, etc.) */
