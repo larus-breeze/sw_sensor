@@ -59,8 +59,10 @@ _Privileged_Data_Region_Size = 256;
    grew past the old 32 KB region with the WLAN-link feature. */
 PROVIDE( _Common_Data_Region_Size = 0x10000);
 /* Must be a power of two - size of the .mag_calc_data MPU region
-   (MAG_CALC_DATA_SIZE in Core/Inc/common.h), checked by an ASSERT below. */
-_Mag_Calc_Data_Region_Size = 0x2000;
+   (MAG_CALC_DATA_SIZE in Core/Inc/common.h), checked by an ASSERT below.
+   Holds the magnetic calibration data and the organizer (COM task):
+   raised from 0x2000 to 0x4000 to take the organizer out of COMMON. */
+_Mag_Calc_Data_Region_Size = 0x4000;
 
 /* Sections */
 SECTIONS
@@ -161,27 +163,37 @@ SECTIONS
   /* Used by the startup to initialize data */
   _sidata = LOADADDR(.data);
 
-  /* Initialized data sections into "RAM" Ram type memory */
-  .data :
+  /* COMMON Block - first in RAM so its required MPU alignment costs zero padding.
+     NOLOAD: no initial image in FLASH. initialize_RTOS_memory() zeroes the whole
+     block before the static constructors run (it did so already when this block
+     was part of .data, overwriting the copied image). */
+  .common_data (NOLOAD) :
   {
-    . = ALIGN(4);
-    _sdata = .;        /* create a global symbol at data start */
-
-	/* COMMON Block - placed first so its required alignment costs zero
-	   padding (was after *(.data)/*(.data*), wasting padding there). */
 	. = ALIGN( _Common_Data_Region_Size );
 	__common_data_start__ = . ;
     *(common_data)
 	. = ALIGN( _Common_Data_Region_Size );
 	__common_data_end__ = . ;
+  } >RAM
 
-	/* .mag_calc_data needs the same MPU power-of-two alignment - placed
-	   here, right after __common_data_end__, so it's zero-cost too. */
+  /* .mag_calc_data: MPU region shared by the COM and MAG_CALC tasks
+     (magnetic calibration data + organizer). Needs the same MPU power-of-two
+     alignment - placed right after __common_data_end__, so it's zero-cost too.
+     NOLOAD: zeroed by initialize_RTOS_memory() as well. */
+  .mag_calc_data (NOLOAD) :
+  {
 	. = ALIGN( _Mag_Calc_Data_Region_Size );
 	__mag_calc_data_start__ = . ;
 	KEEP(*(.mag_calc_data))
 	KEEP(*(.mag_calc_data*))
 	__mag_calc_data_end__ = . ;
+  } >RAM
+
+  /* Initialized data sections into "RAM" Ram type memory */
+  .data :
+  {
+    . = ALIGN(4);
+    _sdata = .;        /* create a global symbol at data start */
 
     *(.data)           /* .data sections */
     *(.data*)          /* .data* sections */
@@ -201,8 +213,9 @@ SECTIONS
     /* This is used by the startup in order to initialize the .bss section */
     _sbss = .;         /* define a global symbol at bss start */
     __bss_start__ = _sbss;
-    *(.bss)
-    *(.bss*)
+    /* largest alignment first: the 8 KB aligned task stacks (MPU regions)
+       come first, so they do not leave padding gaps between other objects */
+    *(SORT_BY_ALIGNMENT(.bss*))
     *(COMMON)
 
     . = ALIGN(4);

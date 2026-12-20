@@ -57,7 +57,7 @@ static TaskParameters_t p =
   stack_buffer,
     {
       { COMMON_BLOCK, COMMON_SIZE, portMPU_REGION_READ_WRITE },
-      { &temporary_mag_calculation_data, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE},
+      { MAG_CALC_DATA_BLOCK, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE},
       { 0, 0, 0}
     }
 };
