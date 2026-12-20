@@ -1336,7 +1336,7 @@ static void handle_status_request (const wlan_link_frame_header_t &header)
       FATFS *fs = NULL;
       if ((f_getfree ("", &free_clusters, &fs) == FR_OK) && (fs != NULL))
         {
-          uint64_t bytes_per_cluster = (uint64_t) fs->csize * fs->ssize;
+          uint64_t bytes_per_cluster = (uint64_t) fs->csize * FATFS_SECTOR_SIZE (fs);
           status.sd_free_bytes = (uint64_t) free_clusters * bytes_per_cluster;
           status.sd_total_bytes = (uint64_t) (fs->n_fatent - 2) * bytes_per_cluster;
         }

@@ -34,6 +34,90 @@ void sync_logger(void );
 
 COMMON register_dump_t register_dump;
 COMMON uint32_t FPU_register_dump[32];
+COMMON backtrace_t backtrace_dump;
+
+#define CODE_START		0x08000000u
+#define BACKTRACE_MAX_SCAN_WORDS	1024 // 4 KB of stack at most
+
+extern uint8_t __code_end__[]; // linker script: end of all program code
+
+//! end of the RAM block holding the address, 0 if it is in none
+static uint32_t ram_block_end( uint32_t address)
+{
+  if( (address >= 0x20000000u) && (address < 0x20020000u)) // RAM 128 KB
+    return 0x20020000u;
+  if( (address >= 0x10000000u) && (address < 0x10010000u)) // CCM 64 KB
+    return 0x10010000u;
+  return 0;
+}
+
+//! true if value is a Thumb return address: odd, inside the code and right
+//! behind a BL (32 bit) or BLX Rm (16 bit) instruction
+static int is_return_address( uint32_t value)
+{
+  if( (value & 1u) == 0)
+    return 0;
+  uint32_t address = value & ~1u;
+  if( (address < CODE_START + 4) || (address > (uint32_t)__code_end__))
+    return 0;
+  uint16_t first  = *(const uint16_t *)(address - 4);
+  uint16_t second = *(const uint16_t *)(address - 2);
+  if( ((first & 0xf800u) == 0xf000u) && ((second & 0xd000u) == 0xd000u)) // BL
+    return 1;
+  if( (second & 0xff87u) == 0x4780u) // BLX Rm
+    return 1;
+  return 0;
+}
+
+void record_backtrace( const uint32_t * stack_pointer)
+{
+  backtrace_dump.count = 0;
+  uint32_t address = (uint32_t)stack_pointer;
+  if( address & 3u)
+    return;
+  uint32_t end = ram_block_end( address);
+  if( end == 0)
+    return; // corrupt stack pointer: nothing to trace
+
+  for( unsigned i = 0;
+      (i < BACKTRACE_MAX_SCAN_WORDS) && (address < end) && (backtrace_dump.count < BACKTRACE_DEPTH);
+      ++i, address += 4)
+    {
+      uint32_t value = *(const uint32_t *)address;
+      if( is_return_address( value))
+	backtrace_dump.address[backtrace_dump.count++] = value;
+    }
+}
+
+__attribute__((noinline)) void record_backtrace_here( void)
+{
+  const uint32_t * stack_pointer;
+  __asm volatile ( "mov %0, sp" : "=r" (stack_pointer));
+  record_backtrace( stack_pointer);
+}
+
+void record_interrupted_task( void)
+{
+  const uint32_t * frame = (const uint32_t *)__get_PSP(); // exception frame of the interrupted task
+  uint32_t address = (uint32_t)frame;
+  uint32_t end = ram_block_end( address);
+  if( (end == 0) || (address & 3u) || (address + 8 * sizeof(uint32_t) > end))
+    {
+      backtrace_dump.count = 0;
+      return;
+    }
+
+  register_dump.stacked_r0  = frame[0];
+  register_dump.stacked_r1  = frame[1];
+  register_dump.stacked_r2  = frame[2];
+  register_dump.stacked_r3  = frame[3];
+  register_dump.stacked_r12 = frame[4];
+  register_dump.stacked_lr  = frame[5];
+  register_dump.stacked_pc  = frame[6];
+  register_dump.stacked_psr = frame[7];
+
+  record_backtrace( frame + 8);
+}
 
 /**
  * @brief  This function handles exceptions triggered by bad parameters to lib functions
@@ -69,6 +153,8 @@ void analyze_fault_stack(volatile unsigned int * hardfault_args)
 
   extern void * pxCurrentTCB;
   register_dump.active_TCB = pxCurrentTCB;
+
+  record_backtrace( (const uint32_t *)hardfault_args + 8); // the caller frames above the exception frame
 
   finish_crash_handling();
 }

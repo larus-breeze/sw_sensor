@@ -108,7 +108,12 @@ DMA1_Stream1_IRQHandler (void)
   portEND_SWITCHING_ISR(HigherPriorityTaskWoken);
 }
 
-uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE];
+// The whole MPU region (USART_3_RX_BUFFER_SIZE_ROUND_UP, read-only also for
+// privileged code, see communicator.cpp): no other object may share it, or
+// writing that object while the region is active raises a MemManage fault
+// (e.g. SystemTicks, written by SysTick while the USART3 task runs).
+static_assert( USART_3_RX_BUFFER_SIZE <= USART_3_RX_BUFFER_SIZE_ROUND_UP, "USART3 RX buffer exceeds its MPU region");
+uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE_ROUND_UP];
 
 #if MEASURE_GNSS_REFRESH_TIME
 uint64_t getTime_usec(void);

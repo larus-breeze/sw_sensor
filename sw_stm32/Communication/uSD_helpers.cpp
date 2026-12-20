@@ -103,6 +103,7 @@ typedef struct
   char file[48];
   char task[configMAX_TASK_NAME_LEN];
   register_dump_t registers;
+  backtrace_t backtrace;
   uint32_t fpu[32];
   uint32_t system_state;
   uint32_t coordinates[(sizeof(D_GNSS_coordinates_t) + 3) / 4];
@@ -262,6 +263,9 @@ static void save_crash_report (bool user_initiated)
   crash_report.task[i] = 0;
 
   crash_report.registers = register_dump;
+  crash_report.backtrace = backtrace_dump;
+  if (crash_report.backtrace.count > BACKTRACE_DEPTH)
+    crash_report.backtrace.count = 0;
   memcpy (crash_report.fpu, FPU_register_dump, sizeof(crash_report.fpu));
   crash_report.system_state = system_state;
   memcpy (crash_report.coordinates, &coordinates, sizeof(D_GNSS_coordinates_t));
@@ -442,6 +446,20 @@ void write_pending_crash_report (void)
       write_line (fp, buffer, "FPU_S:    ", r.FPU_StatusControlRegister);
       write_line (fp, buffer, "UsgFS:    ", r.Usage_Fault_Status_Register);
       write_line (fp, buffer, "HardFS:   ", r.Hard_Fault_Status);
+
+      // decode on the PC: scripts/decode_crashdump.sh
+      if (crash_report.backtrace.count > 0)
+	{
+	  next = buffer;
+	  append_string( next, (char*)"Backtrace:");
+	  for( unsigned i = 0; i < crash_report.backtrace.count; ++i)
+	    {
+	      *next++ = ' ';
+	      utox( next, crash_report.backtrace.address[i]);
+	    }
+	  newline( next);
+	  f_write (&fp, buffer, next-buffer, &writtenBytes);
+	}
 
       for( unsigned i=0; i<32; ++i)
 	if( crash_report.fpu[i] != 0x00) // only if the dump is populated
@@ -798,8 +816,11 @@ static void delete_installed_firmware_images (void)
   fatfs_unlock ();
 }
 
-//!< find software image file and load it if applicable
-bool read_software_update (void)
+//!< find software image file and load it if applicable.
+//!< Sets images_obsolete instead of deleting the images itself: the caller
+//!< deletes them after this function's large frame (FIL, DIR, FILINFO and a
+//!< file name buffer) has left the uSD task stack.
+static bool __attribute__((noinline)) stage_software_update (bool &images_obsolete)
 {
   FIL the_file;
   FILINFO fno;
@@ -869,7 +890,7 @@ bool read_software_update (void)
       // Nothing new: the update (if any) is installed, the images are obsolete.
       // After an enumeration error a newer image may have gone unseen - keep all.
       if (scan_complete && (highest_sw_version_found != 0))
-	delete_installed_firmware_images ();
+	images_obsolete = true;
       return false;
     }
 
@@ -1024,4 +1045,13 @@ bool read_software_update (void)
   return false;
 }
 
+//!< find software image file and load it if applicable
+bool read_software_update (void)
+{
+  bool images_obsolete = false;
+  bool staged = stage_software_update (images_obsolete);
+  if (images_obsolete)
+    delete_installed_firmware_images ();
+  return staged;
+}
 
