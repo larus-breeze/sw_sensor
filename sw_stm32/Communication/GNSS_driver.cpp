@@ -230,6 +230,8 @@ void USART_3_runnable (void *GNSS_type)
 	    }
 	  continue;
 	}
+      ++GNSS_activity_counter; // half a buffer arrived: the receiver hardware responds
+
       // wait for transfer complete interrupt
       notify_result = xTaskNotifyWait(0xffffffff, 0xffffffff,
 				      &pulNotificationValue,
