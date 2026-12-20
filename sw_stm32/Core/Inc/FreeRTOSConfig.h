@@ -175,7 +175,11 @@ standard names. */
 
 /* USER CODE BEGIN Defines */   	      
 /* Section where parameter definitions can be added (for instance, to override default ones in FreeRTOS.h) */
-/* USER CODE END Defines */ 
+
+/* Larus: tasks.c includes freertos_tasks_c_additions.h (Core/Inc):
+   vTaskGetStackRange() for the crash back-trace (emergency.c) */
+#define configINCLUDE_FREERTOS_TASK_C_ADDITIONS_H 1
+/* USER CODE END Defines */
 
 #if configUSE_TRACE_FACILITY
 #include "trcRecorder.h"
