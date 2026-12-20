@@ -798,8 +798,11 @@ static void delete_installed_firmware_images (void)
   fatfs_unlock ();
 }
 
-//!< find software image file and load it if applicable
-bool read_software_update (void)
+//!< find software image file and load it if applicable.
+//!< Sets images_obsolete instead of deleting the images itself: the caller
+//!< deletes them after this function's large frame (FIL, DIR, FILINFO and a
+//!< file name buffer) has left the uSD task stack.
+static bool __attribute__((noinline)) stage_software_update (bool &images_obsolete)
 {
   FIL the_file;
   FILINFO fno;
@@ -869,7 +872,7 @@ bool read_software_update (void)
       // Nothing new: the update (if any) is installed, the images are obsolete.
       // After an enumeration error a newer image may have gone unseen - keep all.
       if (scan_complete && (highest_sw_version_found != 0))
-	delete_installed_firmware_images ();
+	images_obsolete = true;
       return false;
     }
 
@@ -1024,4 +1027,13 @@ bool read_software_update (void)
   return false;
 }
 
+//!< find software image file and load it if applicable
+bool read_software_update (void)
+{
+  bool images_obsolete = false;
+  bool staged = stage_software_update (images_obsolete);
+  if (images_obsolete)
+    delete_installed_firmware_images ();
+  return staged;
+}
 

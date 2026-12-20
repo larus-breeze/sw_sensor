@@ -276,6 +276,17 @@ static void erase_flash_staging_area_if_needed (void)
 }
 
 //!< this executable takes care of all uSD reading and writing
+//! Own function, not inlined: the FIL (with its 2 KB sector buffer) then
+//! only occupies the uSD task stack while the report is written, instead of
+//! for the whole lifetime of uSD_handler_runnable().
+static void __attribute__((noinline)) write_firmware_update_reboot_report (void)
+{
+  fatfs_lock ();
+  FIL report_file; // uSD task stack: in RAM, not CCM
+  write_reboot_report ("firmware update from the SD card", report_file);
+  fatfs_unlock ();
+}
+
 void uSD_handler_runnable (void*)
 {
   // A genuine power-on/brown-out reset is the only thing that actually
@@ -378,10 +389,7 @@ restart:
       // watchdog is already armed and the copy routine doesn't feed it.
       // Reset instead; jump_to_pending_flash_update_if_any() picks it up
       // next boot, before the watchdog is armed again.
-      fatfs_lock ();
-      FIL report_file; // uSD task stack: in RAM, not CCM
-      write_reboot_report ("firmware update from the SD card", report_file);
-      fatfs_unlock ();
+      write_firmware_update_reboot_report ();
       reset_by_watchdog( "firmware update from the SD card");
       }
 
@@ -398,13 +406,12 @@ restart:
 
   delay( 100); // give communicator a moment to initialize
 
-  FIL the_file;
-
-  fresult = f_open (&the_file, (char *)"sensor.readings", FA_READ);
-  dump_sensor_readings = (fresult == FR_OK);
-  f_close( &the_file); // as this is just a dummy file
-
+  // "sensor.readings" is just a dummy file: its presence enables the dump.
+  // f_stat() instead of f_open(): a FIL holds a 2 KB sector buffer.
   FILINFO filinfo;
+  fresult = f_stat ("sensor.readings", &filinfo);
+  dump_sensor_readings = (fresult == FR_OK) && ((filinfo.fattrib & AM_DIR) == 0);
+
   fresult = f_stat("logger", &filinfo);
   if( (fresult != FR_OK) || ((filinfo.fattrib & AM_DIR)==0))
     while( 1)
