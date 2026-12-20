@@ -20,6 +20,15 @@ extern bool logging_stopped_sd_full;
 //!< card used to fail mid-write and end in a reset loop of 0-byte files.
 #define LOGGING_MIN_FREE_BYTES (5ull * 1024ull * 1024ull)
 
+#include "ff.h" // _MAX_SS, _MIN_SS
+
+//!< FatFs has FATFS::ssize only with a variable sector size (_MAX_SS != _MIN_SS)
+#if _MAX_SS == _MIN_SS
+#define FATFS_SECTOR_SIZE(fs) ((void)(fs), (uint32_t)_MAX_SS)
+#else
+#define FATFS_SECTOR_SIZE(fs) ((uint32_t)(fs)->ssize)
+#endif
+
 //!< Caller must hold fatfs_lock(). A failed query doesn't block logging -
 //!< only a successfully measured shortage does.
 bool sd_card_has_room_for_logging (void);

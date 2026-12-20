@@ -80,7 +80,7 @@ bool sd_card_has_room_for_logging (void)
   FATFS *fs = NULL;
   if ((f_getfree ("", &free_clusters, &fs) != FR_OK) || (fs == NULL))
     return true;
-  uint64_t free_bytes = (uint64_t) free_clusters * fs->csize * fs->ssize;
+  uint64_t free_bytes = (uint64_t) free_clusters * fs->csize * FATFS_SECTOR_SIZE (fs);
   return free_bytes >= LOGGING_MIN_FREE_BYTES;
 }
 
