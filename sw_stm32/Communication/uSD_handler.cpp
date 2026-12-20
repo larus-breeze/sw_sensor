@@ -92,6 +92,35 @@ extern uint64_t FAT_time; //!< DOS FAT time for file usage
 
 extern RestrictedTask uSD_handler_task;
 
+//!< HAL_SD_Init() -> SD_PowerON() busy-waits for the card's ACMD41 "ready",
+//!< which takes up to 1 s after power-up (SD spec). Above the watchdog task
+//!< (uSD task: LOGGER_PRIORITY) that starved the WWDG: a WATCHDOG crash dump
+//!< in task uSD on the first boot after power-up / card insertion. Run it
+//!< below the watchdog task, as the flash programming in read_software_update().
+static HAL_StatusTypeDef SD_init_below_watchdog (void)
+{
+  UBaseType_t priority = uxTaskPriorityGet (NULL);
+  if (priority >= WATCHDOG_TASK_PRIORITY)
+    vTaskPrioritySet (NULL, WATCHDOG_TASK_PRIORITY - 1);
+  HAL_StatusTypeDef result = HAL_SD_Init (&hsd);
+  if (priority >= WATCHDOG_TASK_PRIORITY)
+    vTaskPrioritySet (NULL, priority);
+  return result;
+}
+
+//!< Replaces the __weak CubeMX version (bsp_driver_sd.c), called by FatFs
+//!< when it mounts the card: same code, HAL_SD_Init() below the watchdog.
+extern "C" uint8_t BSP_SD_Init (void)
+{
+  if (BSP_SD_IsDetected () != SD_PRESENT)
+    return MSD_ERROR;
+  if (SD_init_below_watchdog () != HAL_OK)
+    return MSD_ERROR;
+  if (HAL_SD_ConfigWideBusOperation (&hsd, SDIO_BUS_WIDE_4B) != HAL_OK)
+    return MSD_ERROR;
+  return MSD_OK;
+}
+
 //!< Mirrors the copy routine's own pre-jump check (magic/CRC layout shared
 //!< with pack.py), so a staged image with a valid magic/version but a
 //!< corrupt or incomplete body is left alone instead of jumped to. See
@@ -335,7 +364,7 @@ restart:
     }
 
   delay(500); // ensure that there is some wait time after inserting a sd-card
-  HAL_StatusTypeDef hresult = HAL_SD_Init (&hsd);
+  HAL_StatusTypeDef hresult = SD_init_below_watchdog ();
   if( hresult != HAL_OK)
     goto restart;
 
