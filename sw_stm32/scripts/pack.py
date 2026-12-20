@@ -176,7 +176,10 @@ class Binary():
 
         # Keep the matching ELF: scripts/decode_crashdump.sh needs it to turn
         # the addresses of a crash report into function names and source lines.
-        elf_out_path = os.path.splitext(out_path)[0] + ".elf"
+        # In a subfolder: next to the image it got copied to the SD card instead.
+        elf_dir = os.path.join(BUILD_DIR, "elf")
+        os.makedirs(elf_dir, exist_ok=True)
+        elf_out_path = os.path.join(elf_dir, os.path.splitext(self.name)[0] + ".elf")
         shutil.copyfile(self.app_elf_path, elf_out_path)
         print(f"Keeping the ELF as '{elf_out_path}'")
 

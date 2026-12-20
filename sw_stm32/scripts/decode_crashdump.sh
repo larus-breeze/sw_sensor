@@ -4,7 +4,7 @@
 #
 # usage: decode_crashdump.sh <report> [sw_sensor.elf]
 #
-# Without an ELF argument it uses build/larus_sensor_stm32_v<version>.elf,
+# Without an ELF argument it uses build/elf/larus_sensor_stm32_v<version>.elf,
 # kept by pack.py next to each update image, or the current Release build if
 # that is exactly the firmware named in the report.
 #
@@ -29,7 +29,7 @@ version=$(echo "$firmware" | sed -n 's/^\([0-9.]*-[0-9]*\).*/\1/p') # e.g. 0.8.2
 
 elf="$2"
 if [ -z "$elf" ]; then
-  elf="$repo_root/build/larus_sensor_stm32_v$version.elf"
+  elf="$repo_root/build/elf/larus_sensor_stm32_v$version.elf"
   if [ ! -f "$elf" ]; then
     release_tag=$(sed -n 's/^#define GIT_TAG_INFO "\(.*\)".*/\1/p' "$stm32_dir/Core/Inc/git-commit-version.h" 2>/dev/null)
     if [ "$release_tag" = "$firmware" ]; then
