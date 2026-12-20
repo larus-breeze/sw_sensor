@@ -26,6 +26,7 @@
 #include "candriver.h"
 #include "CAN_distributor.h"
 #include "CAN_bridge.h"
+#include "signal_flight_event.h"
 
 #define CAN_LIST_SIZE 10
 
@@ -44,17 +45,43 @@ bool subscribe_CAN_messages( const CAN_distributor_entry &that)
   return false; // list already full
 }
 
+//! packets currently being dropped in a row (0 = all subscribers keep up)
+static unsigned CAN_drop_streak = 0;
+
+//! A subscriber queue may be full, e.g. CAN_RX during boot while the uSD task
+//! holds the CPU for flash work. Losing a CAN packet must not reset the sensor
+//! (this was an ASSERT): drop it and report the streak once as
+//! CAN_QUEUE_OVERFLOW, value 0 at its start and the number of lost packets
+//! (capped at 0x7fff) at its end, i.e. at the next packet delivered.
 static inline void distribute_CAN_packet(const CANpacket &p)
 {
+  bool delivered = false;
+  bool dropped = false;
+
   for(unsigned i=0; i<CAN_LIST_SIZE; ++i)
     {
       if( CAN_distributor_list[i].queue ==0) // end of list
-	return;
+	break;
       if( (p.id & CAN_distributor_list[i].ID_mask) == CAN_distributor_list[i].ID_value)
 	{
-	bool ok = CAN_distributor_list[i].queue->send( p, NO_WAIT);
-	ASSERT( ok);
+	  if( CAN_distributor_list[i].queue->send( p, NO_WAIT))
+	    delivered = true;
+	  else
+	    dropped = true;
 	}
+    }
+
+  if( dropped)
+    {
+      if( CAN_drop_streak == 0)
+	signal_debug_event( CAN_QUEUE_OVERFLOW, 0);
+      if( CAN_drop_streak < 0x7fff)
+	++CAN_drop_streak;
+    }
+  else if( delivered && (CAN_drop_streak > 0))
+    {
+      signal_debug_event( CAN_QUEUE_OVERFLOW, (int16_t)CAN_drop_streak);
+      CAN_drop_streak = 0;
     }
 }
 

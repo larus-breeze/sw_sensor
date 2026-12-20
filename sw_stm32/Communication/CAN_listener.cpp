@@ -171,7 +171,10 @@ void CAN_listener_task_runnable (void*)
 		  * 0.01333333f;
 	      external_magnetometer_data.induction[2] = (float32_t) (p.data_sh[2])
 		  * 0.01333333f;
-	      external_magnetometer_data_Q.send( external_magnetometer_data, 1);
+	      // no wait: if the communicator does not take the samples (yet, e.g. during
+	      // boot), blocking here starved CAN_RX and its input queue overflowed;
+	      // a sample not taken in time is too old for the organizer anyway
+	      (void) external_magnetometer_data_Q.send( external_magnetometer_data, NO_WAIT);
 
 	      update_system_state_set (EXTERNAL_MAGNETOMETER_AVAILABLE);
 	      magnetometer_last_heard = xTaskGetTickCount ();
