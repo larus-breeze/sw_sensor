@@ -94,6 +94,7 @@ def nodes(page):
         if size in (0, 0xFF):
             return
         data = words[i + 1:i + size]
+        complete = i + size <= len(words)  # a node must not run past the page end
         if size == 1:  # direct 8 bit: datum | folded crc << 8
             crc = crc16(check & 0xFF, 0)
             crc = crc16((node_id + (size << 8)) & 0xFFFF, crc)
@@ -102,7 +103,7 @@ def nodes(page):
             halfwords = []
             for w in data:
                 halfwords += [w & 0xFFFF, w >> 16]
-            valid = check == crc16((node_id + (size << 8)) & 0xFFFF, crc16_block(halfwords))
+            valid = complete and check == crc16((node_id + (size << 8)) & 0xFFFF, crc16_block(halfwords))
         yield node_id, ([check & 0xFF] if size == 1 else list(data)), valid
         i += size
 
@@ -118,6 +119,9 @@ def main(argv=None):
 
     if args.check:
         image = args.check.read_bytes()
+        if len(image) != AREA_BYTES:
+            print(f"ERROR: {len(image)} bytes, the EEPROM area has {AREA_BYTES}")
+            return 1
         bad = 0
         for page in range(len(image) // PAGE_BYTES):
             found = list(nodes(image[page * PAGE_BYTES:(page + 1) * PAGE_BYTES]))

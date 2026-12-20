@@ -51,6 +51,21 @@ class EepromImage(unittest.TestCase):
         path.write_bytes(image[:4] + b"\x00\x00\x00\x40" + image[8:])  # value changed, CRC not
         self.assertEqual(mei.main(["--check", str(path)]), 1)
 
+    def test_check_rejects_an_image_of_the_wrong_size(self):
+        path, image = self.write("GNSS_CONFIGURATION=1")
+        for size in (0, mei.PAGE_BYTES, mei.AREA_BYTES - 4):
+            path.write_bytes(image[:size])
+            self.assertEqual(mei.main(["--check", str(path)]), 1, size)
+
+    def test_node_running_past_the_page_end_is_invalid(self):
+        # header says 3 words, only 1 data word follows; the checksum is the
+        # one of that word, so without the length check the node looks valid
+        data = struct.pack("<f", 1.0)
+        crc = mei.crc16_block(struct.unpack("<2H", data))
+        crc = mei.crc16((40 + (3 << 8)) & 0xFFFF, crc)
+        truncated = struct.pack("<BBH", 40, 3, crc) + data
+        self.assertEqual([valid for *_, valid in mei.nodes(truncated)], [False])
+
     def test_unknown_parameter(self):
         with self.assertRaises(SystemExit):
             mei.main(["-o", os.devnull, "NO_SUCH_PARAMETER=1"])

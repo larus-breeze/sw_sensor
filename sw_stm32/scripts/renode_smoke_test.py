@@ -70,11 +70,12 @@ def run(args):
     with tempfile.TemporaryDirectory() as tmp:
         eeprom = Path(tmp, "eeprom.bin")
         make_eeprom_image.main(["--defaults", "-o", str(eeprom), f"GNSS_CONFIGURATION={args.gnss}"])
+        # paths in double quotes: an @path ends at the first space
         script = [
             'mach create "larus"',
-            f"machine LoadPlatformDescription @{PLATFORM}",
-            f"sysbus LoadELF @{Path(args.elf).resolve()}",
-            f"sysbus LoadBinary @{eeprom} {EEPROM_AREA:#x}",
+            f'machine LoadPlatformDescription "{PLATFORM}"',
+            f'sysbus LoadELF "{Path(args.elf).resolve()}"',
+            f'sysbus LoadBinary "{eeprom}" {EEPROM_AREA:#x}',
             "logLevel 3",
             f'emulation RunFor "{args.seconds // 3600:02d}:{args.seconds // 60 % 60:02d}:{args.seconds % 60:02d}"',
         ]
@@ -84,7 +85,7 @@ def run(args):
                    f"echo \"{MARK}PC\"", "sysbus FindSymbolAt `cpu PC`", f"echo \"{MARK}end\"", "quit"]
         resc = Path(tmp, "smoke_test.resc")
         resc.write_text("\n".join(script) + "\n")
-        r = subprocess.run([args.renode, "--disable-gui", "--console", "-e", f"include @{resc}"],
+        r = subprocess.run([args.renode, "--disable-gui", "--console", "-e", f'include "{resc}"'],
                            capture_output=True, text=True, timeout=args.timeout)
     out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
     if f"{MARK}end" not in out:
