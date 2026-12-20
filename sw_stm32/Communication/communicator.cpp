@@ -43,6 +43,7 @@
 #include "system_support.h"
 #include <new>
 #include "microphone_driver.h"
+#include "mpu_region.h"
 
 COMMON D_GNSS_coordinates_t coordinates;
 
@@ -131,7 +132,7 @@ static ROM TaskParameters_t usart_3_task_param =
       0,
     {
       { COMMON_BLOCK, COMMON_SIZE,  portMPU_REGION_READ_WRITE },
-      { USART_3_RX_buffer, USART_3_RX_BUFFER_SIZE_ROUND_UP, portMPU_REGION_READ_ONLY },
+      MPU_REGION( USART_3_RX_buffer, portMPU_REGION_READ_ONLY),
       { 0, 0, 0 }
     }
   };

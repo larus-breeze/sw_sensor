@@ -10,6 +10,7 @@
 #define USART_3_RX_BUFFER_SIZE (GPS_DMA_buffer_SIZE+GPS_RELPOS_DMA_buffer_SIZE)
 #define USART_3_RX_BUFFER_SIZE_ROUND_UP 256
 
-extern uint8_t USART_3_RX_buffer[];
+// Size and alignment of its MPU region, see mpu_region.h and communicator.cpp
+extern uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE_ROUND_UP];
 
 void USART_3_runnable (void* using_DGNSS);

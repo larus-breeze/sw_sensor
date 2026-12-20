@@ -27,6 +27,7 @@
 #include "FreeRTOS_wrapper.h"
 #include "common.h"
 #include "my_assert.h"
+#include "mpu_region.h"
 #include "microphone_driver.h"
 
 #if RUN_MICROPHONE
@@ -292,7 +293,7 @@ static ROM TaskParameters_t p =
     mic_stack,
     {
       { COMMON_BLOCK, COMMON_SIZE, portMPU_REGION_READ_WRITE },
-      { mic_dma_buffer, MIC_DMA_BYTES, portMPU_REGION_READ_ONLY },
+      MPU_REGION( mic_dma_buffer, portMPU_REGION_READ_ONLY),
       { 0, 0, 0 }
     }
   };
