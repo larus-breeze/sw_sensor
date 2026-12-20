@@ -213,6 +213,8 @@ communicator_runnable (void*)
 
   unsigned synchronizer_10Hz = 10; 	// re-sampling 100Hz -> 10Hz
   unsigned GNSS_watchdog = 0;		// monitor incoming GNSS data rate
+  int64_t last_epoch_time_ns = -1;	// GNSS time of the last fresh fix: drop stale duplicates
+  bool gnss_stale = false;		// edge-trigger the GNSS_STALE_EPOCH log marker
   unsigned GNSS_LED_count = 0;		// maintain GNSS LED
   D_GNSS_coordinates_t coordinates_used = D_GNSS_coordinates_t(); // logged GNSS epoch
   GNSS_noise_t GNSS_noise_used = GNSS_noise_t();	// logged as GNSS_ACC: what the AHRS got
@@ -262,42 +264,77 @@ communicator_runnable (void*)
       supplementary_data.supply_voltage = supply_voltage;
       flex_file.append_record ( SUPPLEMENTARY_DATA, supplementary_data);
 
-      if ( GNSS_new_data_ready.test_and_reset()) // triggered after 75ms or 100ms, GNSS-dependent
+      bool fresh_GNSS_epoch = false;
+      if ( GNSS_new_data_ready.test_and_reset()) // a buffer arrived from the GNSS receiver
 	{
-	  new_GNSS_data_received.set();
-	  update_system_state_set (GNSS_AVAILABLE);
-
-	  // the organizer takes every GNSS epoch as D_GNSS_DATA (GNSS_DATA is ignored there),
-	  // the sensor_data_analyzer replays GNSS_DATA records the same way
-	  new_input.type = D_GNSS_DATA;
-	  new_input.data = &coordinates;
-
 	  bool success = GNSS_data_guard.lock( 2);
 	  ASSERT( success);
-	  coordinates_used = coordinates; // logged below: exactly the epoch the algorithms got
+	  coordinates_used = coordinates; // snapshot under the GNSS lock
 	  GNSS_noise_used = GNSS.get_noise();
 #if SUPPORT_D_GNSS_ACCURACY && LOG_D_GNSS_ACCURACY
 	  D_GNSS_accuracy_used = accuracy;
 #endif
-	  organizer.update_GNSS_noise( GNSS_noise_used);
-	  organizer.on_new_information( new_input);
-	  GNSS_data_guard.release();
+	  // Under weak reception the receiver repeats the last epoch. Only an epoch
+	  // whose GNSS time advanced counts as fresh; a no-fix epoch always counts
+	  // (so the navigator learns the fix was lost). A stale duplicate is dropped
+	  // here and lets the GNSS_watchdog below run out -> smooth GNSS-free fallback.
+	  int64_t epoch_time_ns =
+	      ((((int64_t) coordinates_used.hour * 60 + coordinates_used.minute) * 60
+		  + coordinates_used.second) * 1000000000LL) + coordinates_used.nano;
+	  if( (coordinates_used.sat_fix_type == SAT_FIX_NONE)
+	      || (epoch_time_ns != last_epoch_time_ns))
+	    {
+	      last_epoch_time_ns = epoch_time_ns;
+	      fresh_GNSS_epoch = true;
 
+	      // the organizer takes every GNSS epoch as D_GNSS_DATA (GNSS_DATA is ignored
+	      // there), the sensor_data_analyzer replays GNSS_DATA records the same way
+	      new_input.type = D_GNSS_DATA;
+	      new_input.data = &coordinates;
+	      organizer.update_GNSS_noise( GNSS_noise_used);
+	      organizer.on_new_information( new_input);
+	    }
+	  else if( ! gnss_stale) // buffer arrived but the epoch time did not advance
+	    {
+	      gnss_stale = true;
+	      signal_debug_event( GNSS_STALE_EPOCH);
+	    }
+	  GNSS_data_guard.release();
+	}
+
+      if( fresh_GNSS_epoch)
+	{
+	  gnss_stale = false;
+	  new_GNSS_data_received.set();
+	  update_system_state_set (GNSS_AVAILABLE);
 	  if (GNSS_configuration > GNSS_M9N)
 	    update_system_state_set (D_GNSS_AVAILABLE);
-
 	  report_horizon_avalability();
-
 	  GNSS_watchdog = 0;
 	}
       else
 	{
 	  if (GNSS_watchdog < 20)
 	    ++GNSS_watchdog;
-	  else // we got no data form GNSS receiver
+	  else if (GNSS_watchdog == 20) // transition into a GNSS outage: degrade ONCE
 	    {
-	      coordinates.sat_fix_type = SAT_FIX_NONE;
+	      ++GNSS_watchdog; // (-> 21) so the no-fix epoch is fed only once per outage
 	      update_system_state_clear (GNSS_AVAILABLE | D_GNSS_AVAILABLE);
+
+	      // Feed a synthetic no-fix epoch to the navigator so it switches smoothly
+	      // to the GNSS-free AHRS and the INS-assisted pressure variometer instead
+	      // of coasting on the last (now stale) GNSS fix.
+	      bool success = GNSS_data_guard.lock( 2);
+	      ASSERT( success);
+	      coordinates.sat_fix_type = SAT_FIX_NONE;
+	      coordinates_used = coordinates;
+	      GNSS_noise_used = GNSS.get_noise();
+	      new_input.type = D_GNSS_DATA;
+	      new_input.data = &coordinates;
+	      organizer.on_new_information( new_input);
+	      GNSS_data_guard.release();
+
+	      new_GNSS_data_received.set(); // log the no-fix epoch once
 	    }
 	}
 
