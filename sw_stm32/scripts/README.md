@@ -60,6 +60,22 @@ indirect calls and functions without stack information (libc, libgcc) are
 listed in the output. The host test `tests/stack_usage` checks the script
 itself.
 
+## Start-up test in Renode
+renode_smoke_test.py starts the firmware in the
+[Renode](https://renode.io) emulator (STM32F4 platform plus CCM RAM,
+tests/renode/larus.repl) and checks it after a few seconds of emulated time:
+no fault (CFSR, HFSR), the scheduler runs, the GNSS task exists and no crash
+report of an exception or the watchdog was saved. The CI runs it on the Arm
+GNU build. It needs Renode and arm-none-eabi-nm:
+
+    python3 scripts/renode_smoke_test.py --renode ~/renode/renode Release/sw_sensor.elf
+
+The configuration in the EEPROM area comes from make_eeprom_image.py: all
+parameters with their defaults from persistent_data.cpp, GNSS type M9N
+(--gnss changes it). Renode does not emulate the sensors, GNSS receiver, SD
+card and Bluetooth module, so this test only finds faults the start-up hits
+without them; an assertion in one of their drivers is only reported.
+
 ## Building the firmware
 - Either build it in STM32CubeIDE itself (Project -> Build Project, with the
 "Release" build configuration active), or headlessly from the command line
