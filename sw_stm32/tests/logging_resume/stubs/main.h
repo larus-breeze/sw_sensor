@@ -12,6 +12,8 @@ extern GPIO_TypeDef host_gpio;
 inline void HAL_GPIO_WritePin (GPIO_TypeDef *, uint16_t, GPIO_PinState) {}
 HAL_StatusTypeDef HAL_SD_Init (SD_HandleTypeDef *);
 HAL_StatusTypeDef HAL_SD_DeInit (SD_HandleTypeDef *);
+#define SDIO_BUS_WIDE_4B 0x800u
+inline HAL_StatusTypeDef HAL_SD_ConfigWideBusOperation (SD_HandleTypeDef *, uint32_t) { return HAL_OK; }
 bool BSP_PlatformIsDetected (void);
 #define RCC_FLAG_PORRST 1
 #define RCC_FLAG_BORRST 2

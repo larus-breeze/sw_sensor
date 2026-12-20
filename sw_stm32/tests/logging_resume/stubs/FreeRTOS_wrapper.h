@@ -9,6 +9,7 @@
 #define portPRIVILEGE_BIT 0x80000000u
 #define portMPU_REGION_READ_WRITE 0
 typedef void * TaskHandle_t;
+typedef unsigned long UBaseType_t;
 typedef struct { void *base; uint32_t length; uint32_t parameters; } MemoryRegion_t;
 typedef struct
 {
@@ -21,6 +22,8 @@ inline void suspend (void) {}
 inline void acquire_privileges (void) {}
 inline void drop_privileges (void) {}
 inline void vTaskSuspend (TaskHandle_t) {}
+inline UBaseType_t uxTaskPriorityGet (TaskHandle_t) { return LOGGER_PRIORITY; }
+inline void vTaskPrioritySet (TaskHandle_t, UBaseType_t) {}
 class Semaphore { public: void signal (void) {} };
 class RestrictedTask
 {

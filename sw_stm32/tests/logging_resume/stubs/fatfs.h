@@ -15,3 +15,8 @@ FRESULT f_close (FIL *);
 FRESULT f_stat (const char *, FILINFO *);
 FRESULT f_rename (const char *, const char *);
 FRESULT f_getfree (const char *, DWORD *, FATFS **);
+// bsp_driver_sd.h (included by the real fatfs.h): BSP_SD_Init() in uSD_handler.cpp
+#define MSD_OK ((uint8_t)0x00)
+#define MSD_ERROR ((uint8_t)0x01)
+#define SD_PRESENT ((uint8_t)0x01)
+inline uint8_t BSP_SD_IsDetected (void) { return SD_PRESENT; }
