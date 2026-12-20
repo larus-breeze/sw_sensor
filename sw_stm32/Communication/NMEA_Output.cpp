@@ -37,6 +37,7 @@
 #include "sensor_dump.h"
 #include "uSD_handler.h"
 #include "git-commit-version.h"
+#include "mpu_region.h"
 
 COMMON string_buffer_t __ALIGNED( sizeof(string_buffer_t)) NMEA_buf;
 extern USBD_HandleTypeDef hUsbDeviceFS; // from usb_device.c
@@ -155,7 +156,7 @@ static TaskParameters_t p =
       0,
       {
 	{ COMMON_BLOCK, COMMON_SIZE, portMPU_REGION_READ_WRITE },
-	{ (void *)&NMEA_buf, sizeof(NMEA_buf), portMPU_REGION_READ_WRITE },
+	MPU_REGION( NMEA_buf, portMPU_REGION_READ_WRITE),
 	{ 0, 0, 0 }
       }
    };
