@@ -510,7 +510,7 @@ void make_firmware_digest( void)
   SHA256 sha;
   sha.update( SHA_INITIALIZATION, sizeof( SHA_INITIALIZATION));
 
-  extern uint8_t * __fini_array_end;
+  extern uint8_t __fini_array_end[]; // linker symbol: its address is the end of the program code
   unsigned block_size = 1024;
   for( uint8_t * block_start = (uint8_t *)0x08000000;  block_start < __fini_array_end; block_start += block_size)
     {

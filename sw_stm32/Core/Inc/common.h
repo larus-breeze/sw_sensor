@@ -31,7 +31,10 @@ extern uint32_t _Common_Data_Region_Size[];
 #define COMMON_BLOCK __common_data_start__
 #define COMMON __attribute__ ((section ("common_data")))
 
+extern uint32_t __mag_calc_data_start__[];
 extern uint32_t _Mag_Calc_Data_Region_Size[];
 #define MAG_CALC_DATA_SIZE ( (uint32_t) _Mag_Calc_Data_Region_Size) // check file STM32F407VGTX_FLASH.ld !
+#define MAG_CALC_DATA_BLOCK __mag_calc_data_start__ // MPU region base (COM and MAG_CALC task)
+#define MAG_CALC_DATA __attribute__ ((section (".mag_calc_data")))
 
 #endif

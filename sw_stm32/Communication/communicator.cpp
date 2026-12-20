@@ -46,11 +46,12 @@
 
 COMMON D_GNSS_coordinates_t coordinates;
 
-// The organizer (with navigator and both AHRS filters, ~6.4 KB) is too big
-// for the COM task stack: keep it in COMMON memory, constructed in place by
+// The organizer (with navigator and both AHRS filters, ~7.7 KB) is too big
+// for the COM task stack: keep it in the MAG_CALC_DATA MPU region (shared with
+// the magnetic calibrator only, COMMON is nearly full), constructed in place by
 // communicator_runnable(). Not a function-local static: its guard variable
 // would end up in .bss, outside the MPU regions of this unprivileged task.
-static COMMON __attribute__((aligned(alignof(organizer_t))))
+static MAG_CALC_DATA __attribute__((aligned(alignof(organizer_t))))
   uint8_t organizer_memory[sizeof(organizer_t)];
 #if SUPPORT_D_GNSS_ACCURACY
 COMMON D_GNSS_accuracy_t accuracy;
@@ -531,7 +532,7 @@ static ROM TaskParameters_t p =
     {
       { COMMON_BLOCK, COMMON_SIZE,  portMPU_REGION_READ_WRITE },
       { (void *)0x080C0000, 0x00040000, portMPU_REGION_READ_WRITE}, // EEPROM
-      { &temporary_mag_calculation_data, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE}
+      { MAG_CALC_DATA_BLOCK, MAG_CALC_DATA_SIZE, portMPU_REGION_READ_WRITE} // organizer + magnetic calibration
     }
   };
 

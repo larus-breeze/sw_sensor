@@ -41,6 +41,8 @@ extern uint32_t _s_system_ram[]; // provided by linker description file
 extern uint32_t __user_data_end__[];
 extern uint32_t __common_data_start__[];
 extern uint32_t __common_data_end__[];
+extern uint32_t __mag_calc_data_start__[];
+extern uint32_t __mag_calc_data_end__[];
 
 extern "C" void vPortInitMemory ();
 volatile uint64_t SystemTicks;
@@ -51,8 +53,12 @@ extern "C" void initialize_RTOS_memory(void)
 	for(volatile uint32_t *ptr = _s_system_ram; ptr < __user_data_end__; ++ptr)
 		*ptr = 0;
 
-	/* zero out COMMON data */
+	/* zero out COMMON data (NOLOAD section, no initial image in FLASH) */
 	for(volatile uint32_t *ptr = __common_data_start__; ptr < __common_data_end__; ++ptr)
+		*ptr = 0;
+
+	/* zero out the magnetic calibration data (NOLOAD section as well) */
+	for(volatile uint32_t *ptr = __mag_calc_data_start__; ptr < __mag_calc_data_end__; ++ptr)
 		*ptr = 0;
 
 	vPortInitMemory ();
