@@ -69,13 +69,45 @@ static int is_return_address( uint32_t value)
   return 0;
 }
 
+// freertos_tasks_c_additions.h, compiled into tasks.c
+void vTaskGetStackRange( TaskHandle_t xTask, uint32_t * pulLow, uint32_t * pulHigh);
+
+extern uint32_t _estack[]; // linker script: top of the main stack (MSP, in CCM)
+
+//! End of the stack holding the address: the stack of the running task, the
+//! main stack (exceptions, interrupts) or - if neither - the RAM block.
+//! 0 if the address is in no RAM at all. Scanning beyond the own stack would
+//! pick up stale return addresses from the stacks of other tasks.
+static uint32_t stack_end( uint32_t address)
+{
+  uint32_t block_end = ram_block_end( address);
+  if( block_end == 0)
+    return 0;
+
+  extern void * pxCurrentTCB;
+  uint32_t tcb = (uint32_t)pxCurrentTCB;
+  // the TCB pointer itself may be damaged in a crash: check before using it
+  if( (tcb != 0) && ((tcb & 3u) == 0) && (ram_block_end( tcb) != 0))
+    {
+      uint32_t low, high;
+      vTaskGetStackRange( (TaskHandle_t)pxCurrentTCB, &low, &high);
+      if( (address >= low) && (address < high) && (high <= block_end))
+	return high;
+    }
+
+  if( (address >= 0x10000000u) && (address < (uint32_t)_estack))
+    return (uint32_t)_estack;
+
+  return block_end;
+}
+
 void record_backtrace( const uint32_t * stack_pointer)
 {
   backtrace_dump.count = 0;
   uint32_t address = (uint32_t)stack_pointer;
   if( address & 3u)
     return;
-  uint32_t end = ram_block_end( address);
+  uint32_t end = stack_end( address);
   if( end == 0)
     return; // corrupt stack pointer: nothing to trace
 
