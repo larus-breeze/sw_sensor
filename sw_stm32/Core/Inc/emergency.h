@@ -56,4 +56,35 @@ typedef struct
 extern register_dump_t register_dump;
 extern uint32_t FPU_register_dump[32];
 
+//! Heuristic call back-trace: return addresses found on the stack, i.e. odd
+//! values inside the program code that follow a BL or BLX instruction.
+//! Innermost first. Deeper entries may be stale (calls that already returned).
+#define BACKTRACE_DEPTH 16
+typedef struct
+{
+  uint32_t count;
+  uint32_t address[BACKTRACE_DEPTH];
+} backtrace_t;
+
+extern backtrace_t backtrace_dump;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+//! Scan the stack upwards from stack_pointer, fill backtrace_dump.
+//! Privileged contexts only.
+void record_backtrace( const uint32_t * stack_pointer);
+
+//! Back-trace from the caller's own stack (ASSERT).
+void record_backtrace_here( void);
+
+//! From an interrupt (watchdog early wakeup): take the stacked registers of
+//! the interrupted task from its PSP frame and trace its stack.
+void record_interrupted_task( void);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* INC_EMERGENCY_H_ */

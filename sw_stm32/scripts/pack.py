@@ -1,6 +1,6 @@
 #!/bin/python3
 
-import sys, io, os, time, toml, struct
+import sys, io, os, time, toml, struct, shutil
 
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -119,6 +119,7 @@ class Binary():
     def read_new_app(self, app):
         """Load the app that is to be executed later"""
         elf_path = os.path.join(BASE_DIR, app["elf"])
+        self.app_elf_path = elf_path
         self.stale_warning = warn_if_stale(elf_path)
         new_app = ReadApp(elf_path)
         self.app_addr_start = app["addr_start"]
@@ -172,6 +173,12 @@ class Binary():
         print(f"Writing binary to file '{out_path}'")
         with open(out_path, "wb") as bin_file:
             bin_file.write(binary)
+
+        # Keep the matching ELF: scripts/decode_crashdump.sh needs it to turn
+        # the addresses of a crash report into function names and source lines.
+        elf_out_path = os.path.splitext(out_path)[0] + ".elf"
+        shutil.copyfile(self.app_elf_path, elf_out_path)
+        print(f"Keeping the ELF as '{elf_out_path}'")
 
         if self.stale_warning:
             print(f"\n{self.stale_warning}")

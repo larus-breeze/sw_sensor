@@ -655,6 +655,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   if (__get_IPSR() != 0) // interrupt/exception context - already privileged
     {
     register_dump.active_TCB = pxCurrentTCB;
+    record_backtrace_here ();
     stop_trace_and_secure_report ();
     uSD_handler_task.notify_give_from_ISR();
     amok_running_task_killer.resume_from_ISR();
@@ -665,6 +666,7 @@ extern "C" void emergency_write_crashdump( char * file, int line)
   // faults before the real ASSERT() location is recorded.
   acquire_privileges();
   register_dump.active_TCB = pxCurrentTCB;
+  record_backtrace_here ();
   stop_trace_and_secure_report ();
   uSD_handler_task.set_priority(configMAX_PRIORITIES - 1); // set it to highest priority
   uSD_handler_task.notify_give();
@@ -739,6 +741,7 @@ extern "C" void handle_watchdog_trigger( void)
 
   extern void * pxCurrentTCB;
   register_dump.active_TCB = pxCurrentTCB;
+  record_interrupted_task (); // where the task starving the watchdog was busy
 
   // remember what happened
   crashfile=(char *)"WATCHDOG";

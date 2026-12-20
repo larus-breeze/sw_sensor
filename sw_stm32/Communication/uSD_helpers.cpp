@@ -103,6 +103,7 @@ typedef struct
   char file[48];
   char task[configMAX_TASK_NAME_LEN];
   register_dump_t registers;
+  backtrace_t backtrace;
   uint32_t fpu[32];
   uint32_t system_state;
   uint32_t coordinates[(sizeof(D_GNSS_coordinates_t) + 3) / 4];
@@ -262,6 +263,9 @@ static void save_crash_report (bool user_initiated)
   crash_report.task[i] = 0;
 
   crash_report.registers = register_dump;
+  crash_report.backtrace = backtrace_dump;
+  if (crash_report.backtrace.count > BACKTRACE_DEPTH)
+    crash_report.backtrace.count = 0;
   memcpy (crash_report.fpu, FPU_register_dump, sizeof(crash_report.fpu));
   crash_report.system_state = system_state;
   memcpy (crash_report.coordinates, &coordinates, sizeof(D_GNSS_coordinates_t));
@@ -442,6 +446,20 @@ void write_pending_crash_report (void)
       write_line (fp, buffer, "FPU_S:    ", r.FPU_StatusControlRegister);
       write_line (fp, buffer, "UsgFS:    ", r.Usage_Fault_Status_Register);
       write_line (fp, buffer, "HardFS:   ", r.Hard_Fault_Status);
+
+      // decode on the PC: scripts/decode_crashdump.sh
+      if (crash_report.backtrace.count > 0)
+	{
+	  next = buffer;
+	  append_string( next, (char*)"Backtrace:");
+	  for( unsigned i = 0; i < crash_report.backtrace.count; ++i)
+	    {
+	      *next++ = ' ';
+	      utox( next, crash_report.backtrace.address[i]);
+	    }
+	  newline( next);
+	  f_write (&fp, buffer, next-buffer, &writtenBytes);
+	}
 
       for( unsigned i=0; i<32; ++i)
 	if( crash_report.fpu[i] != 0x00) // only if the dump is populated
