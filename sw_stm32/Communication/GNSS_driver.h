@@ -14,3 +14,7 @@
 extern uint8_t __ALIGNED(USART_3_RX_BUFFER_SIZE_ROUND_UP) USART_3_RX_buffer[USART_3_RX_BUFFER_SIZE_ROUND_UP];
 
 void USART_3_runnable (void* using_DGNSS);
+
+//! Incremented by the GNSS task for every half buffer received: the receiver hardware responds,
+//! whatever the data (no fix, undecodable). Drives GNSS_AVAILABLE / D_GNSS_AVAILABLE.
+extern volatile uint32_t GNSS_activity_counter;

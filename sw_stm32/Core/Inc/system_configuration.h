@@ -108,7 +108,10 @@
 #define NMEA_REPORTING_PERIOD		250 // period in clock ticks for NMEA output
 #define NMEA_DECIMATION_RATIO		6  // slow-down factor for the slow properties
 
-#define U_SD_WRITE_TO_SYNC_FACTOR	50
+// f_sync after this many 8 KB buffer flushes (16 KB double buffer in uSD_helpers.cpp).
+// Only synced data survives a hard power-off: 10 -> 80 KB, about 10 s of log at
+// ~8.6 KB/s (was 50 -> 400 KB, about 48 s lost on a switch-off before landing detection).
+#define U_SD_WRITE_TO_SYNC_FACTOR	10
 
 #define RECURSIVE_LOCKS			1 // EEPROM mutex is recursive
 #define MUTEX_TIMEOUT			2000 // timeout EEPROM mutex, enough to survive FLASH page erase

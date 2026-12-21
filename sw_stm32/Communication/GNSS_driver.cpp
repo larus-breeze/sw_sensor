@@ -121,6 +121,29 @@ COMMON uint64_t delta,start,gnss_max;
 COMMON uint64_t gnss_min=-1;
 #endif
 
+#define QUIET_LINE_MS		5	// receiver silent this long: we are between two epochs
+#define QUIET_LINE_TIMEOUT_MS	40	// give up waiting (busy line): start anyway, as before
+
+//! The receiver sends one burst of UBX messages per epoch (X20D: ~17 ms of bytes at
+//! 115200 baud every 100 ms) and the DMA reception has a fixed length. It must start in
+//! the quiet gap between two bursts so that each buffer begins with the first message of
+//! an epoch. Started inside a burst - after an epoch longer or shorter than expected, as
+//! the receiver sends them without a fix - every following buffer started mid-message and
+//! failed to decode, epoch after epoch. Polls the receiver while DMA and RX interrupt are
+//! off (after HAL_UART_Abort): any received byte restarts the quiet time.
+static void wait_for_quiet_line( void)
+{
+  unsigned quiet_ms = 0;
+  for( unsigned t = 0; (quiet_ms < QUIET_LINE_MS) && (t < QUIET_LINE_TIMEOUT_MS); ++t)
+    {
+      bool activity = __HAL_UART_GET_FLAG( &huart3, UART_FLAG_RXNE)
+		   || __HAL_UART_GET_FLAG( &huart3, UART_FLAG_ORE);
+      (void) huart3.Instance->DR; // SR read above, then DR: clears RXNE, ORE and IDLE
+      quiet_ms = activity ? 0 : quiet_ms + 1;
+      delay( 1);
+    }
+}
+
 void USART_3_runnable (void *GNSS_type)
 {
   GNSS_configuration_t gnss = *(GNSS_configuration_t *)GNSS_type;
@@ -158,6 +181,10 @@ void USART_3_runnable (void *GNSS_type)
   // log (and adding scheduling jitter) with a timeout event every ~250 ms. Weak
   // indoor reception previously produced hundreds of GNSS_TIMEOUT events.
   bool gnss_link_lost = false;
+  // Same for buffers that arrive but do not decode: report the first of a streak
+  // (GNSS_DATA_ERROR + the leading bytes as GNSS_LOG) and GNSS_RECOVERED with the
+  // streak length when decoding works again, not two events per epoch.
+  unsigned bad_buffers = 0;
 
   if( gnss == GNSS_F9P_F9P)
     {
@@ -181,6 +208,7 @@ void USART_3_runnable (void *GNSS_type)
       start = getTime_usec();
 #endif
 
+      wait_for_quiet_line(); // start the fixed-length reception between two epochs
       result = HAL_UART_Receive_DMA (&huart3, USART_3_RX_buffer, buffer_size);
       if (result != HAL_OK)
 	{
@@ -202,6 +230,8 @@ void USART_3_runnable (void *GNSS_type)
 	    }
 	  continue;
 	}
+      ++GNSS_activity_counter; // half a buffer arrived: the receiver hardware responds
+
       // wait for transfer complete interrupt
       notify_result = xTaskNotifyWait(0xffffffff, 0xffffffff,
 				      &pulNotificationValue,
@@ -236,12 +266,22 @@ void USART_3_runnable (void *GNSS_type)
           result = GNSS.update_combined (USART_3_RX_buffer, gnss);
           break;
       }
-#if 1
       if ( result >= GNSS_ERROR_1)
 	{
-	  signal_debug_event( (debug_points)GNSS_DATA_ERROR, result & 0xffff);
+	  if( bad_buffers == 0) // first bad buffer of a streak only
+	    {
+	      signal_debug_event( GNSS_DATA_ERROR, result & 0xffff);
+	      // leading bytes: UBX class and id if aligned, payload bytes if not
+	      signal_GNSS_log_event( (USART_3_RX_buffer[2] << 8) | USART_3_RX_buffer[3]);
+	    }
+	  if( bad_buffers < 0x7fff)
+	    ++bad_buffers;
 	}
-#endif
+      else if( bad_buffers > 0) // the buffers decode again
+	{
+	  signal_debug_event( GNSS_RECOVERED, (int16_t)bad_buffers); // value: bad buffers in the streak
+	  bad_buffers = 0;
+	}
       if( gnss_link_lost) // the receiver delivers buffers again
 	{
 	  gnss_link_lost = false;

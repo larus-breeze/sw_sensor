@@ -63,6 +63,7 @@ COMMON Queue < magnetometer_data_timed_t> external_magnetometer_data_Q( 2,"MAG")
 COMMON Queue <imu_data_timed_t> imu_data_Q(2,"IMU");
 COMMON Queue <value_and_timestamp_t> static_pressure_Q(2,"P_STAT");
 COMMON reminder_flag GNSS_new_data_ready;
+COMMON volatile uint32_t GNSS_activity_counter = 0; // ++ by the GNSS task whenever the receiver sends
 COMMON Mutex GNSS_data_guard((char *)"GNSS_GRD");
 
 COMMON state_vector_t state_vector;
@@ -217,6 +218,9 @@ communicator_runnable (void*)
   unsigned GNSS_watchdog = 0;		// monitor incoming GNSS data rate
   int64_t last_epoch_time_ns = -1;	// GNSS time of the last fresh fix: drop stale duplicates
   bool gnss_stale = false;		// edge-trigger the GNSS_STALE_EPOCH log marker
+  uint32_t last_GNSS_activity = GNSS_activity_counter;
+  unsigned GNSS_silence = 0;		// 10 ms cycles without a byte from the GNSS receiver
+  const unsigned GNSS_SILENCE_LIMIT = 50; // 0.5 s: the GNSS hardware does not respond
   unsigned GNSS_LED_count = 0;		// maintain GNSS LED
   D_GNSS_coordinates_t coordinates_used = D_GNSS_coordinates_t(); // logged GNSS epoch
   GNSS_noise_t GNSS_noise_used = GNSS_noise_t();	// logged as GNSS_ACC: what the AHRS got
@@ -312,9 +316,6 @@ communicator_runnable (void*)
 	{
 	  gnss_stale = false;
 	  new_GNSS_data_received.set();
-	  update_system_state_set (GNSS_AVAILABLE);
-	  if (GNSS_configuration > GNSS_M9N)
-	    update_system_state_set (D_GNSS_AVAILABLE);
 	  report_horizon_avalability();
 	  GNSS_watchdog = 0;
 	}
@@ -325,7 +326,7 @@ communicator_runnable (void*)
 	  else if (GNSS_watchdog == 20) // transition into a GNSS outage: degrade ONCE
 	    {
 	      ++GNSS_watchdog; // (-> 21) so the no-fix epoch is fed only once per outage
-	      update_system_state_clear (GNSS_AVAILABLE | D_GNSS_AVAILABLE);
+	      // (the GNSS status bits are not touched here: they report the hardware, see below)
 
 	      // Feed a synthetic no-fix epoch to the navigator so it switches smoothly
 	      // to the GNSS-free AHRS and the INS-assisted pressure variometer instead
@@ -343,6 +344,27 @@ communicator_runnable (void*)
 	      new_GNSS_data_received.set(); // log the no-fix epoch once
 	    }
 	}
+
+      // GNSS hardware status: GNSS_AVAILABLE / D_GNSS_AVAILABLE say that the receiver
+      // responds. They drive the red error LED and the CAN system state. A missing fix,
+      // undecodable or repeated epochs must not clear them - only a silent receiver does.
+      // (The navigator is degraded independently above, from the epochs themselves.)
+      {
+	uint32_t GNSS_activity = GNSS_activity_counter;
+	if( GNSS_activity != last_GNSS_activity)
+	  {
+	    last_GNSS_activity = GNSS_activity;
+	    GNSS_silence = 0;
+	    update_system_state_set (GNSS_AVAILABLE);
+	    if (GNSS_configuration > GNSS_M9N)
+	      update_system_state_set (D_GNSS_AVAILABLE);
+	  }
+	else if( GNSS_silence < GNSS_SILENCE_LIMIT)
+	  {
+	    if( ++GNSS_silence == GNSS_SILENCE_LIMIT) // receiver silent for 0.5 s
+	      update_system_state_clear (GNSS_AVAILABLE | D_GNSS_AVAILABLE);
+	  }
+      }
 
       {
 	magnetometer_data_timed_t external_magnetometer_data;
