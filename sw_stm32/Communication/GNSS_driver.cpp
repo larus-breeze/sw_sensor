@@ -32,7 +32,13 @@
 #if RUN_GNSS
 
 #define HALF_DATA_PACKET_TIMEOUT_MS 25
+#define GNSS_BAUDRATE 115200
+#define UART_BITS_PER_BYTE 10 // start + 8 data + stop
 #define NEXT_PACKET_DELAY 250
+
+extern D_GNSS_coordinates_t coordinates; // communicator.cpp
+extern Mutex GNSS_data_guard;            // communicator.cpp
+extern int32_t GNSS_message_age_ms;      // GNSS.cpp
 
 COMMON UART_HandleTypeDef huart3;
 COMMON DMA_HandleTypeDef hdma_usart3_rx;
@@ -79,7 +85,7 @@ static inline void MX_USART3_UART_Init (void)
     __HAL_LINKDMA( &huart3, hdmarx, hdma_usart3_rx);
 
     huart3.Instance = USART3;
-    huart3.Init.BaudRate = 115200;
+    huart3.Init.BaudRate = GNSS_BAUDRATE;
     huart3.Init.WordLength = UART_WORDLENGTH_8B;
     huart3.Init.StopBits = UART_STOPBITS_1;
     huart3.Init.Parity = UART_PARITY_NONE;
@@ -238,11 +244,34 @@ void USART_3_runnable (void *GNSS_type)
 				      HALF_DATA_PACKET_TIMEOUT_MS);
       if (notify_result != pdTRUE)
 	{
+	  // bytes received so far: read before the abort resets the DMA
+	  unsigned received = buffer_size - __HAL_DMA_GET_COUNTER( huart3.hdmarx);
 	  HAL_UART_Abort (&huart3);
 	  if( ! gnss_link_lost)
 	    {
 	      gnss_link_lost = true;
 	      signal_debug_event( GNSS_TIMEOUT_FULL, notify_result & 0xffff);
+	    }
+	  // Heading message missing: an X20D without a valid heading sends NAV-DAHEADING
+	  // only once per second, an F9P rover without corrections no NAV-RELPOSNED (#351).
+	  // Keep the complete NAV-PVT of the epoch instead of losing position and velocity.
+	  if( ( ( gnss == GNSS_X20D) || ( gnss == GNSS_F9P_F9P))
+	      && ( received >= GPS_DMA_buffer_SIZE))
+	    {
+	      // clear the heading first: no consumer may see this NAV-PVT with the old heading
+	      GNSS_data_guard.lock();
+	      coordinates.sat_fix_type &= ~SAT_HEADING;
+	      GNSS_data_guard.release();
+
+	      // The clock sync in GNSS.update() assumes decoding right after a complete
+	      // reception, i.e. the second half of the buffer after the half-transfer
+	      // interrupt. Here the timeout ran instead: tell it the difference.
+	      GNSS_message_age_ms = HALF_DATA_PACKET_TIMEOUT_MS
+		  - ( buffer_size / 2 * UART_BITS_PER_BYTE * 1000 + GNSS_BAUDRATE / 2) / GNSS_BAUDRATE;
+	      GNSS_Result recovered = GNSS.update( USART_3_RX_buffer); // checks preamble and checksum
+	      GNSS_message_age_ms = 0;
+	      if( recovered < GNSS_ERROR_1)
+		GNSS_new_data_ready.set();
 	    }
 	  continue;
 	}

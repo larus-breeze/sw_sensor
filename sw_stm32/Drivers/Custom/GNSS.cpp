@@ -26,6 +26,7 @@
 #include "GNSS.h"
 #include "math.h"
 #include <stddef.h>
+#include <string.h>
 #include "main.h"
 #include "common.h"
 #include "AHRS.h"
@@ -41,6 +42,10 @@ COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
 #define DEG_2_METER 111111.111e-7f // (10000 / 90) m / degree on great circle
 #define ANGLE_SCALE (double)1e-7
 #define GNSS_PACKET_DELAY_MS 8
+
+//! Extra age of the NAV-PVT passed to update() beyond the normal end of reception,
+//! set by the GNSS driver when it decodes a NAV-PVT only after a timeout (#351)
+COMMON int32_t GNSS_message_age_ms; // zeroed at start-up, used by the GNSS task (unprivileged)
 
 // Plausibility of the NAV-PVT navigation solution.
 // Right after power-on u-blox receivers may report a "3D fix" with gnssFixOK
@@ -192,7 +197,7 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	// synchronize the timestamp clock with every PVT epoch (UTC time of week)
 	int32_t UTC_TOW = UTC_time_of_week_ms( pvt);
 	if( ( ( pvt.valid & PVT_VALID_DATE_TIME) == PVT_VALID_DATE_TIME) && ( UTC_TOW >= 0))
-	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS) % MS_PER_WEEK);
+	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS + GNSS_message_age_ms) % MS_PER_WEEK);
 
 	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
 	noise.hAcc = pvt.hAcc * SCALE_MM;
@@ -352,20 +357,40 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration
 	}
       break;
     case GNSS_X20D:
-      if( *(uint32_t *)data == DAHEADING_PREAMBLE) // heading record first
-	{
-	  res = GNSS.update_delta_X20D( data);
-	  if( res >= GNSS_ERROR_1)
-	    return res;
-	  res = GNSS.update( data + sizeof( uBlox_DAHEADING) + 8);
-	}
-      else // PVT record first
-	{
-	  res = GNSS.update( data);
-	  if( res >= GNSS_ERROR_1)
-	    return res;
-	  res = GNSS.update_delta_X20D( data + sizeof( uBlox_pvt) + 8);
-	}
+      {
+	const bool heading_first = *(uint32_t *)data == DAHEADING_PREAMBLE;
+	const uint8_t * heading = heading_first ? data : data + sizeof( uBlox_pvt) + 8;
+	const uint8_t * pvt = heading_first ? data + sizeof( uBlox_DAHEADING) + 8 : data;
+	uint32_t pvt_iTOW, heading_iTOW;
+	memcpy( &pvt_iTOW, pvt + 6, sizeof( pvt_iTOW)); // NAV-PVT payload offset 0
+	memcpy( &heading_iTOW, heading + 6 + 4, sizeof( heading_iTOW)); // NAV-DAHEADING payload offset 4
+
+	// Without a valid heading the X20D sends NAV-DAHEADING once per second, about
+	// 0.9 s late (#351): never combine the heading of another epoch with this NAV-PVT.
+	if( ( *(uint32_t *)pvt == PVT_PREAMBLE) && ( pvt_iTOW != heading_iTOW))
+	  {
+	    // clear the heading first: no consumer may see this NAV-PVT with the old heading
+	    GNSS_data_guard.lock();
+	    coordinates.sat_fix_type &= ~SAT_HEADING;
+	    GNSS_data_guard.release();
+	    return GNSS.update( pvt);
+	  }
+
+	if( heading_first)
+	  {
+	    res = GNSS.update_delta_X20D( data);
+	    if( res >= GNSS_ERROR_1)
+	      return res;
+	    res = GNSS.update( pvt);
+	  }
+	else
+	  {
+	    res = GNSS.update( data);
+	    if( res >= GNSS_ERROR_1)
+	      return res;
+	    res = GNSS.update_delta_X20D( heading);
+	  }
+      }
   }
 
   return res;
