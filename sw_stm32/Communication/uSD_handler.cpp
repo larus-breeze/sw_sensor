@@ -425,9 +425,14 @@ restart:
   // read configuration file if it is present on the SD card
   bool init_file_read = read_init_file( "larus_sensor_config.ini");
 
-  // if it has been used: rename it to prevent overwriting something in the future
+  // if it has been used: rename it to prevent overwriting something in the future.
+  // f_rename() refuses to overwrite (FR_EXIST): remove an old *.used first,
+  // otherwise the *.ini stays and is applied again at every boot.
   if( init_file_read)
-    f_rename ("larus_sensor_config.ini", "larus_sensor_config.ini.used");
+    {
+      f_unlink ("larus_sensor_config.ini.used");
+      f_rename ("larus_sensor_config.ini", "larus_sensor_config.ini.used");
+    }
 
   drop_privileges(); // go protected
 
