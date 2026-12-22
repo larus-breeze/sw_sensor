@@ -60,6 +60,7 @@ FRESULT f_mount (FATFS *, const char *, uint8_t) { return FR_OK; }
 FRESULT f_open (FIL *, const char *, uint8_t) { return FR_NO_FILE; } // no "sensor.readings"
 FRESULT f_close (FIL *) { return FR_OK; }
 FRESULT f_rename (const char *, const char *) { return FR_OK; }
+FRESULT f_unlink (const char *) { return FR_OK; }
 FRESULT f_stat (const char *path, FILINFO *info)
 {
   if (strcmp (path, "logger") == 0)
