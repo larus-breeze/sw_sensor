@@ -26,6 +26,7 @@
 #include "GNSS.h"
 #include "math.h"
 #include <stddef.h>
+#include <string.h>
 #include "main.h"
 #include "common.h"
 #include "AHRS.h"
@@ -352,20 +353,40 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration
 	}
       break;
     case GNSS_X20D:
-      if( *(uint32_t *)data == DAHEADING_PREAMBLE) // heading record first
-	{
-	  res = GNSS.update_delta_X20D( data);
-	  if( res >= GNSS_ERROR_1)
+      {
+	const bool heading_first = *(uint32_t *)data == DAHEADING_PREAMBLE;
+	const uint8_t * heading = heading_first ? data : data + sizeof( uBlox_pvt) + 8;
+	const uint8_t * pvt = heading_first ? data + sizeof( uBlox_DAHEADING) + 8 : data;
+	uint32_t pvt_iTOW, heading_iTOW;
+	memcpy( &pvt_iTOW, pvt + 6, sizeof( pvt_iTOW)); // NAV-PVT payload offset 0
+	memcpy( &heading_iTOW, heading + 6 + 4, sizeof( heading_iTOW)); // NAV-DAHEADING payload offset 4
+
+	// Without a valid heading the X20D sends NAV-DAHEADING once per second, about
+	// 0.9 s late (#351): never combine the heading of another epoch with this NAV-PVT.
+	if( ( *(uint32_t *)pvt == PVT_PREAMBLE) && ( pvt_iTOW != heading_iTOW))
+	  {
+	    res = GNSS.update( pvt);
+	    GNSS_data_guard.lock();
+	    coordinates.sat_fix_type &= ~SAT_HEADING;
+	    GNSS_data_guard.release();
 	    return res;
-	  res = GNSS.update( data + sizeof( uBlox_DAHEADING) + 8);
-	}
-      else // PVT record first
-	{
-	  res = GNSS.update( data);
-	  if( res >= GNSS_ERROR_1)
-	    return res;
-	  res = GNSS.update_delta_X20D( data + sizeof( uBlox_pvt) + 8);
-	}
+	  }
+
+	if( heading_first)
+	  {
+	    res = GNSS.update_delta_X20D( data);
+	    if( res >= GNSS_ERROR_1)
+	      return res;
+	    res = GNSS.update( pvt);
+	  }
+	else
+	  {
+	    res = GNSS.update( data);
+	    if( res >= GNSS_ERROR_1)
+	      return res;
+	    res = GNSS.update_delta_X20D( heading);
+	  }
+      }
   }
 
   return res;
