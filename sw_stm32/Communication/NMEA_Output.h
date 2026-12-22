@@ -28,4 +28,8 @@
 
 extern string_buffer_t NMEA_buf;
 
+//! false: omit $GPRMC and $GPGGA (EEPROM parameter GGA_RMC_off).
+//! Read by the NMEA task at start, updated by a CAN parameter change.
+extern bool NMEA_GGA_RMC_enabled;
+
 #endif /* SRC_NMEA_OUTPUT_H_ */

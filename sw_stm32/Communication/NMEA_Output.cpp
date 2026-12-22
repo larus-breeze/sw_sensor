@@ -38,8 +38,11 @@
 #include "uSD_handler.h"
 #include "git-commit-version.h"
 #include "mpu_region.h"
+#include "persistent_data.h"
+#include "NMEA_Output.h"
 
 COMMON string_buffer_t __ALIGNED( sizeof(string_buffer_t)) NMEA_buf;
+COMMON bool NMEA_GGA_RMC_enabled; // COMMON is zeroed at start-up: set by NMEA_runnable()
 extern USBD_HandleTypeDef hUsbDeviceFS; // from usb_device.c
 extern Mutex GNSS_data_guard;
 
@@ -48,6 +51,9 @@ static void NMEA_runnable (void* data)
   bool success;
   suspend(); // and wait until the communicator wakes us up
   char fw_version[] = GIT_TAG_INFO;
+
+  // this task stays privileged: it may read the EEPROM data
+  NMEA_GGA_RMC_enabled = configuration( NMEA_GGA_RMC_OFF) < 0.5f;
 
   bool horizon_available = (system_state & HORIZON_NOT_AVAILABLE) == 0;
 
@@ -104,7 +110,7 @@ re_initialize: // in case of USART hangup
       format_NMEA_string_fast( state_vector, NMEA_buf, horizon_available);
 #if NMEA_DECIMATION_RATIO == 0
       GNSS_data_guard.lock();
-	  format_NMEA_string_slow( observations, coordinates, state_vector, fw_version, NMEA_buf);
+	  format_NMEA_string_slow( observations, coordinates, state_vector, fw_version, NMEA_buf, NMEA_GGA_RMC_enabled);
       GNSS_data_guard.release();
 #else
       if( --decimating_counter == 0)
@@ -112,7 +118,7 @@ re_initialize: // in case of USART hangup
 	  decimating_counter = NMEA_DECIMATION_RATIO;
 	  bool ok = GNSS_data_guard.lock(100);
 	  ASSERT( ok);
-	  format_NMEA_string_slow( observations, coordinates, state_vector, fw_version, NMEA_buf);
+	  format_NMEA_string_slow( observations, coordinates, state_vector, fw_version, NMEA_buf, NMEA_GGA_RMC_enabled);
 	  GNSS_data_guard.release();
 	}
 #endif
