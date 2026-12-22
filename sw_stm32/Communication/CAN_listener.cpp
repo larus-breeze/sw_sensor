@@ -29,6 +29,7 @@
 #include "candriver.h"
 #include "CAN_distributor.h"
 #include "NMEA_format.h"
+#include "NMEA_Output.h"
 #include "watchdog_handler.h"
 #include "system_state.h"
 #include "communicator.h"
@@ -57,7 +58,8 @@ ROM EEPROM_PARAMETER_ID parameter_list[] =
 	ANT_SLAVE_DOWN,
 	ANT_SLAVE_RIGHT,
 	VARIO_P_TC,
-	HORIZON
+	HORIZON,
+	NMEA_GGA_RMC_OFF	// 0x2011, append new parameters at the end only
     };
 
 #define PARAMETER_LIST_LENGTH (sizeof( parameter_list) / sizeof(EEPROM_PARAMETER_ID))
@@ -115,6 +117,9 @@ bool EEPROM_config_read_write( const CANpacket & p, float & return_value)
 		break;
 	      case HORIZON:
 		  communicator_command_queue.send( HORIZON_LOCK_CHANGED, 1);
+		break;
+	      case NMEA_GGA_RMC_OFF:
+		  NMEA_GGA_RMC_enabled = value < 0.5f; // effective with the next NMEA cycle
 		break;
 	      default:
 		break;
