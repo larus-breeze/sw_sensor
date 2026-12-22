@@ -11,5 +11,6 @@ extern D_GNSS_coordinates_t coordinates;
 extern reminder_flag GNSS_new_data_ready;
 extern Mutex GNSS_data_guard;
 
-inline void set_TOW (int32_t) {}
+void test_set_TOW (int32_t time_TOW_now); // records the clock offset (gnss_driver_test.cpp)
+inline void set_TOW (int32_t time_TOW_now) { test_set_TOW (time_TOW_now); }
 #endif

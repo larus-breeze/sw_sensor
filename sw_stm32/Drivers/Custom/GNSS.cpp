@@ -43,6 +43,10 @@ COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
 #define ANGLE_SCALE (double)1e-7
 #define GNSS_PACKET_DELAY_MS 8
 
+//! Extra age of the NAV-PVT passed to update() beyond the normal end of reception,
+//! set by the GNSS driver when it decodes a NAV-PVT only after a timeout (#351)
+COMMON int32_t GNSS_message_age_ms; // zeroed at start-up, used by the GNSS task (unprivileged)
+
 // Plausibility of the NAV-PVT navigation solution.
 // Right after power-on u-blox receivers may report a "3D fix" with gnssFixOK
 // from a placeholder solution (D-KCOM 260804: 4 SVs, pDOP 19.8, height 0.0 m).
@@ -193,7 +197,7 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	// synchronize the timestamp clock with every PVT epoch (UTC time of week)
 	int32_t UTC_TOW = UTC_time_of_week_ms( pvt);
 	if( ( ( pvt.valid & PVT_VALID_DATE_TIME) == PVT_VALID_DATE_TIME) && ( UTC_TOW >= 0))
-	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS) % MS_PER_WEEK);
+	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS + GNSS_message_age_ms) % MS_PER_WEEK);
 
 	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
 	noise.hAcc = pvt.hAcc * SCALE_MM;
@@ -365,11 +369,11 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration
 	// 0.9 s late (#351): never combine the heading of another epoch with this NAV-PVT.
 	if( ( *(uint32_t *)pvt == PVT_PREAMBLE) && ( pvt_iTOW != heading_iTOW))
 	  {
-	    res = GNSS.update( pvt);
+	    // clear the heading first: no consumer may see this NAV-PVT with the old heading
 	    GNSS_data_guard.lock();
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	    GNSS_data_guard.release();
-	    return res;
+	    return GNSS.update( pvt);
 	  }
 
 	if( heading_first)

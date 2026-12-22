@@ -8,6 +8,8 @@
 #include "GNSS_driver.h"
 #include "signal_flight_event.h"
 #include "communicator.h"
+#include "sim.h"
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -21,12 +23,22 @@ D_GNSS_coordinates_t coordinates;
 volatile uint32_t GNSS_activity_counter;
 reminder_flag GNSS_new_data_ready;
 Mutex GNSS_data_guard;
+extern int32_t GNSS_message_age_ms; // GNSS.cpp
 GNSS_type GNSS (coordinates);
 
 namespace
 {
 unsigned events_timeout_half, events_timeout_full, events_data_error;
+struct clock_sync_t
+{
+  uint64_t time_us;  // simulated time of the set_TOW() call
+  uint32_t time_key; // epoch of the NAV-PVT it was set from
+  int32_t time_TOW;  // the time of week it was set to
+  bool recovered;    // NAV-PVT decoded after the full-transfer timeout
+};
+std::vector<clock_sync_t> clock_syncs;
 }
+
 
 void signal_logger_event (uint32_t event)
 {
@@ -46,16 +58,31 @@ std::vector<recorded_message_t> read_recording (const std::string &path)
 {
   std::vector<recorded_message_t> messages;
   std::ifstream in (path, std::ios::binary);
+  if (! in)
+    {
+      std::fprintf (stderr, "cannot open %s\n", path.c_str ());
+      std::exit (2);
+    }
   while (true)
     {
       uint8_t header[6];
       if (! in.read ((char *) header, sizeof(header)))
-	break;
+	{
+	  if (in.gcount () != 0)
+	    {
+	      std::fprintf (stderr, "%s: truncated record header\n", path.c_str ());
+	      std::exit (2);
+	    }
+	  break; // end of file after a complete record
+	}
       recorded_message_t m;
       m.time_us = header[0] | (header[1] << 8) | (header[2] << 16) | ((uint32_t) header[3] << 24);
       m.bytes.resize (header[4] | (header[5] << 8));
       if (! in.read ((char *) m.bytes.data (), m.bytes.size ()))
-	break;
+	{
+	  std::fprintf (stderr, "%s: truncated record\n", path.c_str ());
+	  std::exit (2);
+	}
       messages.push_back (m);
     }
   return messages;
@@ -120,17 +147,25 @@ void check (bool ok, const char *what)
 }
 }
 
+void test_set_TOW (int32_t time_TOW_now)
+{
+  // GNSS.cpp sets the coordinates' time before the clock
+  clock_syncs.push_back ({ sim_now_us (), time_key (coordinates.hour, coordinates.minute, coordinates.second, coordinates.nano), time_TOW_now,
+      GNSS_message_age_ms != 0 });
+}
+
 int main (int argc, char **argv)
 {
   if (argc < 2)
     {
-      std::fprintf (stderr, "usage: %s RECORDING [--heading-delay-ms N] [--min-heading-percent N] [-v]\n", argv[0]);
+      std::fprintf (stderr, "usage: %s RECORDING [--heading-delay-ms N] [--min-heading-percent N] [--max-clock-error-ms N] [-v]\n", argv[0]);
       return 2;
     }
   std::vector<recorded_message_t> messages = read_recording (argv[1]);
   bool verbose = false;
   int dah_delay_ms = -1; // < 0: timing as recorded
   unsigned min_heading_percent = 95;
+  int max_clock_error_ms = 4;
   for (int i = 2; i < argc; ++i)
     if (std::strcmp (argv[i], "-v") == 0)
       verbose = true;
@@ -138,6 +173,8 @@ int main (int argc, char **argv)
       dah_delay_ms = std::atoi (argv[++i]);
     else if ((std::strcmp (argv[i], "--min-heading-percent") == 0) && (i + 1 < argc))
       min_heading_percent = (unsigned) std::atoi (argv[++i]);
+    else if ((std::strcmp (argv[i], "--max-clock-error-ms") == 0) && (i + 1 < argc))
+      max_clock_error_ms = std::atoi (argv[++i]);
   if (dah_delay_ms >= 0)
     {
       // send each NAV-DAHEADING this long after the start of the NAV-PVT of
@@ -171,7 +208,23 @@ int main (int argc, char **argv)
       valid_heading_by_itow[get<uint32_t> (m.bytes, 4)] =
 	  (float) get<int32_t> (m.bytes, 24) * 1.745329252e-7f;
 
+  if (pvt_time_key_by_itow.empty ())
+    {
+      std::fprintf (stderr, "%s: no NAV-PVT in the recording\n", argv[1]);
+      return 2;
+    }
+
   std::vector<sim_byte_t> bytes = uart_bytes (messages, 115200);
+  std::map<uint32_t, uint64_t> pvt_end_us_by_time_key; // last byte of each NAV-PVT on the UART
+  {
+    size_t n = 0;
+    for (const recorded_message_t &m : messages)
+      {
+	n += m.bytes.size ();
+	if (m.bytes[3] == 0x07)
+	  pvt_end_us_by_time_key[pvt_time_key_by_itow[get<uint32_t> (m.bytes, 0)]] = bytes[n - 1].time_us;
+      }
+  }
   sim_reset (bytes, communicator_poll);
   GNSS_configuration_t gnss = GNSS_X20D;
   try
@@ -185,6 +238,7 @@ int main (int argc, char **argv)
   // evaluate
   unsigned unknown = 0, repeated = 0, backwards = 0, heading_wrong = 0, heading_missing = 0;
   std::set<uint32_t> seen;
+  std::set<uint32_t> heading_delivered; // epochs that arrived with their own valid heading
   uint32_t previous_key = 0;
   for (const published_t &p : published)
     {
@@ -216,6 +270,8 @@ int main (int argc, char **argv)
 		  std::printf ("  epoch iTOW %u: heading from iTOW %ld\n", it->second, source);
 		}
 	    }
+	  else
+	    heading_delivered.insert (it->second);
 	}
       else if (h != valid_heading_by_itow.end ())
 	++heading_missing;
@@ -237,8 +293,33 @@ int main (int argc, char **argv)
   check (seen.size () * 100 >= epochs * 98u, text);
   std::snprintf (text, sizeof(text), "heading only from the NAV-DAHEADING of the same epoch (%u wrong)", heading_wrong);
   check (heading_wrong == 0, text);
+  // unpublished epochs count as missing headings
   std::snprintf (text, sizeof(text), "heading in at least %u%% of the epochs that have one (%.1f%%)", min_heading_percent,
-		 with_heading ? 100.0 * (with_heading - heading_missing) / with_heading : 100.0);
-  check ((with_heading - heading_missing) * 100 >= with_heading * min_heading_percent, text);
+		 with_heading ? 100.0 * heading_delivered.size () / with_heading : 100.0);
+  check (heading_delivered.size () * 100 >= with_heading * min_heading_percent, text);
+
+  // The timestamp clock is set from every NAV-PVT, GNSS_PACKET_DELAY_MS (8 ms)
+  // ahead of the epoch, which fits decoding right after a NAV-DAHEADING that
+  // follows directly (68 bytes, 6 ms). A NAV-PVT used only after the
+  // full-transfer timeout must not shift the clock (time stamps of pressure
+  // samples and events). Clock error: time of the call minus the time the clock
+  // is set ahead of the epoch, relative to the end of the NAV-PVT on the UART.
+  int64_t worst_error_ms = 0;
+  unsigned recovered = 0;
+  for (const clock_sync_t &c : clock_syncs)
+    {
+      auto e = pvt_end_us_by_time_key.find (c.time_key);
+      if (! c.recovered || e == pvt_end_us_by_time_key.end ())
+	continue;
+      const int64_t ms_per_day = 86400000;
+      int64_t ahead_ms = ((c.time_TOW % ms_per_day) - (int64_t) c.time_key + ms_per_day) % ms_per_day;
+      int64_t error_ms = std::llround (((int64_t) c.time_us - (int64_t) e->second) / 1000.0) - ahead_ms;
+      if (std::llabs (error_ms) > std::llabs (worst_error_ms))
+	worst_error_ms = error_ms;
+      ++recovered;
+    }
+  std::snprintf (text, sizeof(text), "clock set from a recovered NAV-PVT within %d ms (worst %lld ms of %u)",
+		 max_clock_error_ms, (long long) worst_error_ms, recovered);
+  check (std::llabs (worst_error_ms) <= max_clock_error_ms, text);
   return failures ? 1 : 0;
 }
