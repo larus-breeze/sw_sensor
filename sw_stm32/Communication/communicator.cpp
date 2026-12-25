@@ -75,6 +75,7 @@ extern "C" void sync_logger (void);
 
 COMMON Semaphore setup_file_handling_completed(1,0,(char *)"SETUP");
 COMMON int32_t clock_TOW_offset;
+COMMON TOW_clock_control TOW_clock; // used by the GNSS task (unprivileged), zeroed at start-up
 
 COMMON Queue <uint32_t> flight_event_queue(3);
 void signal_logger_event( uint32_t event)

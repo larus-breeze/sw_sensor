@@ -29,6 +29,7 @@
 #include "communicator_command.h"
 #include <FreeRTOS_wrapper.h>
 #include <system_support.h>
+#include "TOW_clock_control.h"
 
 extern D_GNSS_coordinates_t coordinates;
 #if SUPPORT_D_GNSS_ACCURACY
@@ -45,6 +46,7 @@ extern state_vector_t state_vector;
 extern RestrictedTask communicator_task;
 extern Queue < communicator_command_t> communicator_command_queue;
 extern int32_t clock_TOW_offset;
+extern TOW_clock_control TOW_clock;
 extern float32_t supply_voltage;
 extern float32_t pitot_pressure;
 extern float32_t sensor_temperature;
@@ -64,11 +66,10 @@ inline int32_t get_TOW_privileged( void)
   return (int32_t)time - clock_TOW_offset;
 }
 
+//! synchronize the time-of-week clock slowly to the GNSS time, see TOW_clock_control.h
 inline void set_TOW( int32_t time_TOW_now)
 {
-  int64_t time = getTime_usec();
-  time /= 1000; // -> ms
-  clock_TOW_offset = (int32_t)time - time_TOW_now;
+  clock_TOW_offset = TOW_clock.update( getTime_usec(), time_TOW_now, clock_TOW_offset);
 }
 
 static inline bool is_airborne (void)
