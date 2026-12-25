@@ -47,6 +47,16 @@ extern RestrictedTask communicator_task;
 extern Queue < communicator_command_t> communicator_command_queue;
 extern int32_t clock_TOW_offset;
 extern TOW_clock_control TOW_clock;
+extern int32_t D_GNSS_baseline_mm; // GNSS.cpp
+
+//! pass the configured D-GNSS antenna distance to the GNSS task (heading plausibility check)
+inline void update_D_GNSS_baseline( float ANT_baselength_m)
+{
+  float mm = ANT_baselength_m * 1000.0f;
+  if( mm < 0.0f) // negative: secondary antenna behind the primary
+    mm = -mm;
+  D_GNSS_baseline_mm = mm < 32768.0f ? (int32_t)( mm + 0.5f) : 0;
+}
 extern float32_t supply_voltage;
 extern float32_t pitot_pressure;
 extern float32_t sensor_temperature;

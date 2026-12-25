@@ -24,6 +24,7 @@ volatile uint32_t GNSS_activity_counter;
 reminder_flag GNSS_new_data_ready;
 Mutex GNSS_data_guard;
 extern int32_t GNSS_message_age_ms; // GNSS.cpp
+extern int32_t D_GNSS_baseline_mm;  // GNSS.cpp
 GNSS_type GNSS (coordinates);
 
 namespace
@@ -138,6 +139,41 @@ template <typename T> T get (const std::vector<uint8_t> &b, size_t payload_offse
   return value;
 }
 
+// NAV-DAHEADING (0x01 0x45) payload: relPosLength at 20 (mm), flags at 56
+const size_t DAH_LENGTH = 20, DAH_FLAGS = 56;
+
+// The heading GNSS.cpp may accept, written down independently of it:
+// heading valid and the carrier-phase ambiguities fixed (carrSoln 2, flags bits 3..4),
+// or the baseline within 100 mm of the configured length (if one is configured)
+bool heading_plausible (const std::vector<uint8_t> &dah, int32_t baseline_mm)
+{
+  uint32_t flags = get<uint32_t> (dah, DAH_FLAGS);
+  if ((flags & 0x40) == 0)
+    return false;
+  if ((flags & 0x18) == 0x10)
+    return true;
+  int32_t length = std::abs (get<int32_t> (dah, DAH_LENGTH));
+  return baseline_mm > 0 && std::abs (length - baseline_mm) <= 100;
+}
+
+// set carrSoln = fixed in a NAV-DAHEADING with a valid heading, and its checksum
+void force_carrier_fixed (std::vector<uint8_t> &dah)
+{
+  uint32_t flags = get<uint32_t> (dah, DAH_FLAGS);
+  if ((flags & 0x40) == 0)
+    return;
+  flags = (flags & ~0x18u) | 0x10u;
+  std::memcpy (dah.data () + 6 + DAH_FLAGS, &flags, sizeof(flags));
+  uint8_t a = 0, b = 0;
+  for (size_t i = 2; i + 2 < dah.size (); ++i)
+    {
+      a = (uint8_t) (a + dah[i]);
+      b = (uint8_t) (b + a);
+    }
+  dah[dah.size () - 2] = a;
+  dah[dah.size () - 1] = b;
+}
+
 unsigned failures;
 void check (bool ok, const char *what)
 {
@@ -158,7 +194,8 @@ int main (int argc, char **argv)
 {
   if (argc < 2)
     {
-      std::fprintf (stderr, "usage: %s RECORDING [--heading-delay-ms N] [--min-heading-percent N] [--max-clock-error-ms N] [-v]\n", argv[0]);
+      std::fprintf (stderr, "usage: %s RECORDING [--heading-delay-ms N] [--min-heading-percent N] [--max-clock-error-ms N]"
+		    " [--baseline-mm N] [--force-carrier-fixed] [-v]\n", argv[0]);
       return 2;
     }
   std::vector<recorded_message_t> messages = read_recording (argv[1]);
@@ -166,9 +203,14 @@ int main (int argc, char **argv)
   int dah_delay_ms = -1; // < 0: timing as recorded
   unsigned min_heading_percent = 95;
   int max_clock_error_ms = 4;
+  bool carrier_fixed = false;
   for (int i = 2; i < argc; ++i)
     if (std::strcmp (argv[i], "-v") == 0)
       verbose = true;
+    else if ((std::strcmp (argv[i], "--baseline-mm") == 0) && (i + 1 < argc))
+      D_GNSS_baseline_mm = std::atoi (argv[++i]); // as the communicator sets it from ANT_BASELENGTH
+    else if (std::strcmp (argv[i], "--force-carrier-fixed") == 0)
+      carrier_fixed = true;
     else if ((std::strcmp (argv[i], "--heading-delay-ms") == 0) && (i + 1 < argc))
       dah_delay_ms = std::atoi (argv[++i]);
     else if ((std::strcmp (argv[i], "--min-heading-percent") == 0) && (i + 1 < argc))
@@ -190,6 +232,12 @@ int main (int argc, char **argv)
 	else if (get<uint32_t> (m.bytes, 4) == pvt_itow)
 	  m.time_us = pvt_time_us + 1000ull * dah_delay_ms;
     }
+  // The recording has a poor sky view: float or no carrier solution throughout.
+  // Tests of the epoch pairing pretend the ambiguities were fixed.
+  if (carrier_fixed)
+    for (recorded_message_t &m : messages)
+      if (m.bytes[3] == 0x45)
+	force_carrier_fixed (m.bytes);
 
   // reference: the epochs in the recording
   std::map<uint32_t, uint32_t> pvt_time_key_by_itow;
@@ -204,7 +252,7 @@ int main (int argc, char **argv)
 	pvt_time_key_by_itow[itow] = key;
 	itow_by_time_key[key] = itow;
       }
-    else if (m.bytes[3] == 0x45 && (get<uint32_t> (m.bytes, 56) & 0x40))
+    else if (m.bytes[3] == 0x45 && heading_plausible (m.bytes, D_GNSS_baseline_mm))
       valid_heading_by_itow[get<uint32_t> (m.bytes, 4)] =
 	  (float) get<int32_t> (m.bytes, 24) * 1.745329252e-7f;
 
@@ -278,7 +326,8 @@ int main (int argc, char **argv)
     }
   unsigned epochs = pvt_time_key_by_itow.size ();
   unsigned with_heading = valid_heading_by_itow.size ();
-  std::printf ("recording: %u NAV-PVT epochs, %u with a valid NAV-DAHEADING\n", epochs, with_heading);
+  std::printf ("recording: %u NAV-PVT epochs, %u with a plausible NAV-DAHEADING (baseline %d mm%s)\n", epochs, with_heading,
+	       (int) D_GNSS_baseline_mm, carrier_fixed ? ", carrier fixed forced" : "");
   std::printf ("published: %zu records, %zu different epochs; heading missing in %u, from another epoch in %u\n",
 	       published.size (), seen.size (), heading_missing, heading_wrong);
   std::printf ("driver events: %u half timeouts, %u full timeouts, %u data errors\n",
