@@ -30,10 +30,10 @@
 #include <string.h>
 
 #if configUSE_TRACE_FACILITY == 1
-#include "trcConfig.h"
+#include "trcRecorder.h"
 // NoInit (STM32F407VGTX_FLASH.ld): keeps the trace of a crash across the
 // reset until write_pending_crash_report() has stored it
-RecorderDataType myTraceBuffer __attribute__((section("noinit_crash_report")));
+TraceRecorderData_t myTraceBuffer __attribute__((section("noinit_crash_report"), aligned(8)));
 bool crash_report_pending (void);
 #endif
 
@@ -64,13 +64,14 @@ extern "C" void initialize_RTOS_memory(void)
 	vPortInitMemory ();
 
 #if configUSE_TRACE_FACILITY == 1
-  vTraceSetRecorderDataBuffer(&myTraceBuffer);
-  if (crash_report_pending ())
-    vTraceInitObjectHandleStack (); // recording resumes once the crash trace is stored
-  else
+  // After a crash the buffer is left untouched and the recorder stays
+  // uninitialized (all trace hooks are no-ops) until restart_trace()
+  // (uSD_helpers.cpp) has stored the crash trace.
+  if ( ! crash_report_pending ())
     {
       memset (&myTraceBuffer, 0, sizeof(myTraceBuffer));
-      vTraceEnable(TRC_INIT);
+      (void) xTraceSetBuffer (&myTraceBuffer);
+      (void) xTraceInitialize ();
     }
 #endif
 }

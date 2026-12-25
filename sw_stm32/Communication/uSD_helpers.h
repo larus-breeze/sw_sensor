@@ -44,6 +44,9 @@ void secure_crash_report (bool user_initiated);
 void write_reboot_report (const char *reason, FIL &file);
 bool crash_report_pending (void);
 void write_pending_crash_report (void);
+//!< Freezes the trace ring buffer. Safe while the recorder is not yet
+//!< initialized (after a crash, see initialize_RTOS_memory()). Privileged only.
+void stop_trace (void);
 bool write_EEPROM_dump( const char * file_path);
 char * format_date_time( char * target, const D_GNSS_coordinates_t &coordinates);
 void make_firmware_digest( void);
