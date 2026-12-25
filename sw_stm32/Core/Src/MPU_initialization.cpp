@@ -102,7 +102,7 @@ extern "C" void MPU_initialization(void)
 
 #if configUSE_TRACE_FACILITY == 1
 	if ( ! crash_report_pending ()) // otherwise started by write_pending_crash_report()
-	  vTraceEnable(TRC_START);
+	  (void) xTraceEnable(TRC_START);
 #endif
   HAL_Init();
 
