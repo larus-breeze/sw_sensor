@@ -31,6 +31,12 @@
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
 
+/* FreeRTOS V11 includes this file outside its extern "C" block: keep the
+   declarations below (SystemCoreClock, emergency_write_crashdump ...) C */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*-----------------------------------------------------------
  * Application specific definitions.
  *
@@ -72,6 +78,11 @@ extern uint64_t getTime_usec_privileged(void);
 
 #define configENFORCE_SYSTEM_CALLS_FROM_KERNEL_ONLY 0
 #define configALLOW_UNPRIVILEGED_CRITICAL_SECTIONS 0
+
+/* FreeRTOS V11: keep the V1 MPU wrappers. acquire_privileges() (FreeRTOS_wrapper.h)
+   issues portSVC_RAISE_PRIVILEGE, which the V2 wrappers (V11 default) don't handle. */
+#define configUSE_MPU_WRAPPERS_V1 1
+#define configTOTAL_MPU_REGIONS   8 /* STM32F407: 8 MPU regions */
 
 #define configUSE_PREEMPTION                     1
 #define configSUPPORT_STATIC_ALLOCATION          0
@@ -180,6 +191,10 @@ standard names. */
    vTaskGetStackRange() for the crash back-trace (emergency.c) */
 #define configINCLUDE_FREERTOS_TASK_C_ADDITIONS_H 1
 /* USER CODE END Defines */
+
+#ifdef __cplusplus
+}
+#endif
 
 #if configUSE_TRACE_FACILITY
 #include "trcRecorder.h"

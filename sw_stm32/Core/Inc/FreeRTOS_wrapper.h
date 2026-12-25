@@ -41,7 +41,6 @@
 #define INFINITE_WAIT portMAX_DELAY
 #define NO_WAIT  (( TickType_t )0)
 
-#define portSWITCH_TO_USER_MODE() __asm volatile ( " mrs r0, control \n orr r0, #1 \n msr control, r0 " ::: "r0", "memory" )
 
 //! Suspend execution of this task
 inline void suspend(void)
@@ -325,7 +324,9 @@ public:
 	//! \param name tasks name (for debugging)
 	//! \param stacksize size of stack in 32bit units
 	//! \param parameters generic pointer to data
-	//! \param priority tasks priority, task will always created privileged
+	//! \param priority tasks priority, task will always created privileged.
+	//!        Call privileged: FreeRTOS V11 strips portPRIVILEGE_BIT if
+	//!        xTaskCreate() is called from unprivileged code.
 	Task(TaskFunction_t code, char const * name = "TSK", uint16_t stack_size =
 			configMINIMAL_STACK_SIZE, void * parameters = 0,
 			unsigned priority = STANDARD_TASK_PRIORITY)
@@ -697,6 +698,7 @@ public:
 		{
 			return xEventGroupSetBits( EventGroup, BitsToSet);
 		}
+#if ( INCLUDE_xTimerPendFunctionCall == 1 ) // FreeRTOS V11 declares it only then
 	//! \brief set bits, only to be called from ISR's
 	void set_bits_from_ISR( const EventBits_t BitsToSet)
 	{
@@ -708,6 +710,7 @@ public:
 		ASSERT( success);
 		portEND_SWITCHING_ISR( HigherPriorityTaskWoken);
 	}
+#endif
 	//! \brief return current value
 	inline EventBits_t get_bits( void)
 	{

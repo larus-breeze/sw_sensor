@@ -648,9 +648,7 @@ extern RestrictedTask amok_running_task_killer;
 //!< write_crash_dump(), see secure_crash_report(). Privileged contexts only.
 static void stop_trace_and_secure_report (void)
 {
-#if configUSE_TRACE_FACILITY
-  vTraceStop();
-#endif
+  stop_trace ();
   secure_crash_report (user_initiated_reset);
 }
 
@@ -744,12 +742,10 @@ extern "C" void finish_crash_handling( void)
 //!< this function is called if the watchdog has been woken up
 extern "C" void handle_watchdog_trigger( void)
 {
-#if configUSE_TRACE_FACILITY
   // Freeze the trace ring buffer now: write_crash_dump() only stops it
   // after the crash handling has run for a while, and by then the events
   // leading up to the watchdog trigger have been overwritten.
-  vTraceStop();
-#endif
+  stop_trace ();
 
   extern void * pxCurrentTCB;
   register_dump.active_TCB = pxCurrentTCB;

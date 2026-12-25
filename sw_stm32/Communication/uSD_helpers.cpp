@@ -305,9 +305,7 @@ void write_crash_dump( bool user_initiated)
 
   acquire_privileges(); // ... need to access trace data etc
 
-#if configUSE_TRACE_FACILITY
-  vTraceStop(); // keep the events leading up to the crash
-#endif
+  stop_trace (); // keep the events leading up to the crash
 
   secure_crash_report (user_initiated);
 
@@ -375,13 +373,25 @@ static void write_line (FIL &fp, char *buffer, const char *label, uint32_t value
   f_write (&fp, buffer, next - buffer, &writtenBytes);
 }
 
-//!< tracing was held back since the start-up, see initialize_RTOS_memory()
+void stop_trace (void)
+{
+#if configUSE_TRACE_FACILITY
+  // xTraceDisable() dereferences the recorder data without checking
+  if (xTraceIsRecorderInitialized ())
+    (void) xTraceDisable ();
+#endif
+}
+
+//!< tracing was held back since the start-up, see initialize_RTOS_memory().
+//!< Objects created before (most tasks, queues) appear without names.
 static void restart_trace (void)
 {
 #if configUSE_TRACE_FACILITY
-  prvTraceInitCortexM ();
-  vTraceClear ();
-  vTraceStart ();
+  extern TraceRecorderData_t myTraceBuffer;
+  memset (&myTraceBuffer, 0, sizeof(myTraceBuffer));
+  (void) xTraceSetBuffer (&myTraceBuffer);
+  (void) xTraceInitialize ();
+  (void) xTraceEnable (TRC_START);
 #endif
 }
 
@@ -479,20 +489,23 @@ void write_pending_crash_report (void)
     }
 
 #if configUSE_TRACE_FACILITY // ************************************************
-  extern RecorderDataType myTraceBuffer;
+  extern TraceRecorderData_t myTraceBuffer;
+  // RingBuffer stream port: Tracealyzer reads the memory block from
+  // START_MARKERS to END_MARKERS (File / Open, *.bin)
+  const TraceRingBuffer_t &trace = myTraceBuffer.xStreamPortBuffer.xRingBuffer;
 
   next = buffer;
   append_string( next, base_name);
   append_string (next, ".bin");
   if (f_open (&fp, buffer, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
     {
-      for( size_t offset = 0; offset < sizeof(RecorderDataType); offset += MEM_BUFSIZE)
+      for( size_t offset = 0; offset < sizeof(trace); offset += MEM_BUFSIZE)
 	{
-	  size_t blocksize = sizeof(RecorderDataType) - offset;
+	  size_t blocksize = sizeof(trace) - offset;
 	  if( blocksize > MEM_BUFSIZE)
 	    blocksize = MEM_BUFSIZE;
 	  // data needs to be copied out of CCM RAM
-	  memcpy( mem_buffer, (uint8_t *)&myTraceBuffer + offset, blocksize);
+	  memcpy( mem_buffer, (const uint8_t *)&trace + offset, blocksize);
 	  f_write (&fp, mem_buffer, blocksize, &writtenBytes);
 	  if( writtenBytes < blocksize)
 	    break;

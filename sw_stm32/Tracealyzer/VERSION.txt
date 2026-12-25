@@ -1,0 +1,3 @@
+Percepio TraceRecorder 4.12.0 (github.com/percepio/TraceRecorderSource, tag Tz4/4.12/v4.12.0)
+Flattened: core + kernelports/FreeRTOS + streamports/RingBuffer.
+Local configuration: trcConfig.h, trcKernelPortConfig.h, trcStreamPortConfig.h

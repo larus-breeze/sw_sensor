@@ -178,10 +178,12 @@ communicator_runnable (void*)
 
 	    acquire_privileges ();
 	    RestrictedTask t (parameters);
-	    drop_privileges();
 
+	    // still privileged: Task creates privileged tasks, but FreeRTOS V11
+	    // strips portPRIVILEGE_BIT if xTaskCreate() is called unprivileged
 	    Task usart4_task (USART_4_runnable, "D-GNSS", 256, 0,
 			      STANDARD_TASK_PRIORITY + 1);
+	    drop_privileges();
 	  }
       }
       break;
