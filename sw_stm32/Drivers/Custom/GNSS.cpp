@@ -47,6 +47,23 @@ COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
 //! set by the GNSS driver when it decodes a NAV-PVT only after a timeout (#351)
 COMMON int32_t GNSS_message_age_ms; // zeroed at start-up, used by the GNSS task (unprivileged)
 
+//! Configured D-GNSS antenna distance |ANT_BASELENGTH| / mm, set by the communicator
+//! (the GNSS task can't read the EEPROM file). 0: not known, no length check.
+COMMON int32_t D_GNSS_baseline_mm;
+
+//! An X20D heading without a carrier-fixed solution is only accepted if the measured
+//! baseline has the configured length: under bad reception the receiver reports
+//! "valid" headings with a float or no carrier solution, the baseline then being
+//! decimeters to meters off (walk 2026-12-25: 1.5 .. 4.1 m instead of 2 m).
+//! A wrong integer ambiguity shifts the length by about one L1 wavelength (19 cm).
+//! (F9x: update_delta_F9x() requires a carrier-fixed RELPOSNED anyway.)
+#define D_GNSS_BASELINE_TOLERANCE_MM 100
+//! NAV-DAHEADING flags, laid out as in NAV-RELPOSNED (tests/gnss_driver/data: 0x6f
+//! with float, 0x67 without carrier solution): carrSoln in bits 3..4, 2 = fixed
+#define DAHEADING_CARRIER_SOLUTION_MASK  0x18
+#define DAHEADING_CARRIER_SOLUTION_FIXED 0x10
+#define DAHEADING_HEADING_VALID		 0x40
+
 // Plausibility of the NAV-PVT navigation solution.
 // Right after power-on u-blox receivers may report a "3D fix" with gnssFixOK
 // from a placeholder solution (D-KCOM 260804: 4 SVs, pDOP 19.8, height 0.0 m).
@@ -248,9 +265,19 @@ GNSS_Result GNSS_type::update_delta_X20D(const uint8_t * data)
 	accuracy.relPosLength = SCALE_MM * (float)(p.relPoslength);
 #endif
 
+	// heading plausible: carrier-phase ambiguities resolved or the baseline has the configured length
+	const bool carrier_fixed =
+	    ( p.flags & DAHEADING_CARRIER_SOLUTION_MASK) == DAHEADING_CARRIER_SOLUTION_FIXED;
+	const int32_t baseline_mm = p.relPoslength < 0 ? -p.relPoslength : p.relPoslength;
+	const int32_t expected_mm = D_GNSS_baseline_mm;
+	const bool baseline_ok = ( expected_mm > 0)
+	    && ( baseline_mm - expected_mm <= D_GNSS_BASELINE_TOLERANCE_MM)
+	    && ( expected_mm - baseline_mm <= D_GNSS_BASELINE_TOLERANCE_MM);
+
 	// heading only together with a usable position fix:
 	// consumers test (sat_fix_type & 0x03) > 0, a heading bit alone would look like a fix
-	if( ( p.flags & 0x40) and ( coordinates.sat_fix_type & SAT_FIX))
+	if( ( p.flags & DAHEADING_HEADING_VALID) and ( coordinates.sat_fix_type & SAT_FIX)
+	    and ( carrier_fixed or baseline_ok))
 	  {
 	    // 1e-5 deg -> rad
 	    coordinates.relPosHeading = (float)(p.relPosheading) * 1.745329252e-7f;

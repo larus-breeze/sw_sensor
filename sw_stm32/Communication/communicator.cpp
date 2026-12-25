@@ -156,6 +156,7 @@ communicator_runnable (void*)
 
   GNSS_configuration_t GNSS_configuration =
       (GNSS_configuration_t) round ( configuration (GNSS_CONFIGURATION));
+  update_D_GNSS_baseline( configuration( ANT_BASELENGTH)); // before the GNSS task starts
 
   switch (GNSS_configuration)
     {
@@ -390,6 +391,7 @@ communicator_runnable (void*)
 
 	 bool significant_configuration_change;
 	 significant_configuration_change = organizer.on_command( command);
+	 update_D_GNSS_baseline( configuration( ANT_BASELENGTH)); // may have been changed via CAN
 
 	 if( significant_configuration_change)
 	   {

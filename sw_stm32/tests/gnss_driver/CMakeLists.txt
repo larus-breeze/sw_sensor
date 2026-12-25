@@ -36,8 +36,11 @@ target_include_directories(gnss_driver_test PRIVATE
 target_compile_options(gnss_driver_test PRIVATE -Wall -Wno-unused-but-set-variable)
 
 enable_testing()
+# The recording has a poor sky view: float or no carrier solution throughout, so
+# the epoch pairing tests pretend the carrier-phase ambiguities were fixed.
 add_test(NAME gnss_driver_x20d
-  COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin)
+  COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin
+          --force-carrier-fixed)
 # The same recording with every NAV-DAHEADING 25 ms after its NAV-PVT (on the
 # sensor it follows within about 1 ms). The driver starts each reception after
 # 5 ms of silence, so it pairs such a NAV-DAHEADING with the next NAV-PVT: the
@@ -45,4 +48,13 @@ add_test(NAME gnss_driver_x20d
 # epoch may get through.
 add_test(NAME gnss_driver_x20d_late_heading
   COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin
-          --heading-delay-ms 25 --min-heading-percent 0)
+          --force-carrier-fixed --heading-delay-ms 25 --min-heading-percent 0)
+# Heading plausibility (GNSS.cpp): as recorded, without a configured baseline,
+# no heading may get through (the receiver flags them valid nevertheless) ...
+add_test(NAME gnss_driver_x20d_float_heading_rejected
+  COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin)
+# ... with a configured baseline exactly those within 100 mm of it
+# (the recorded lengths scatter from 2.8 to 5.9 m, 143 epochs within 5.65 m +- 0.1 m)
+add_test(NAME gnss_driver_x20d_float_heading_baseline
+  COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin
+          --baseline-mm 5650)
