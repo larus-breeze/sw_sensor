@@ -56,8 +56,14 @@ DSTATUS disk_initialize (
 
   if(disk.is_initialized[pdrv] == 0)
   {
-    disk.is_initialized[pdrv] = 1;
     stat = disk.drv[pdrv]->disk_initialize(disk.lun[pdrv]);
+    /* Larus: only a successful initialization counts. ST's version set the
+     * flag before the call, so after one failed attempt (SD_initialize() then
+     * also skips creating SDQueueID) every later call returned RES_OK and
+     * FatFs read the card with SDQueueID == NULL. The DMA completion IRQ
+     * then failed the configASSERT in xQueueGenericSendFromISR(). */
+    if( (stat & STA_NOINIT) == 0)
+      disk.is_initialized[pdrv] = 1;
   }
   return stat;
 }
