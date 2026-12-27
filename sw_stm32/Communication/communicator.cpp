@@ -241,6 +241,22 @@ communicator_runnable (void*)
       bool result = imu_data_Q.receive( imu_data, 15);
       ASSERT( result); // we depend on this timing mechanism !
 
+      // External magnetometer: take every queued sample before the IMU sample is processed,
+      // so the 100 Hz update uses the newest one (the organizer keeps the last sample fed).
+      // Reading one sample per cycle after the IMU left a sample in the queue and made the
+      // organizer use it one cycle later: 20..30 ms old instead of 0..10 ms.
+      // MAGNETOMETER_DATA is logged before IMU_DATA so a replay sees the same order.
+      {
+	magnetometer_data_timed_t external_magnetometer_data;
+	while( external_magnetometer_data_Q.receive( external_magnetometer_data, 0))
+	  {
+	    new_input.type = MAGNETOMETER_DATA;
+	    new_input.data = &external_magnetometer_data;
+	    organizer.on_new_information( new_input);
+	    flex_file.append_record ( MAGNETOMETER_DATA, external_magnetometer_data);
+	  }
+      }
+
       new_input.type = IMU_DATA;
       new_input.data = &imu_data;
       organizer.on_new_information( new_input);
@@ -367,18 +383,6 @@ communicator_runnable (void*)
 	  {
 	    if( ++GNSS_silence == GNSS_SILENCE_LIMIT) // receiver silent for 0.5 s
 	      update_system_state_clear (GNSS_AVAILABLE | D_GNSS_AVAILABLE);
-	  }
-      }
-
-      {
-	magnetometer_data_timed_t external_magnetometer_data;
-	bool ext_mag_available = external_magnetometer_data_Q.receive(external_magnetometer_data, 0);
-	if( ext_mag_available)
-	  {
-	    new_input.type = MAGNETOMETER_DATA;
-	    new_input.data = &external_magnetometer_data;
-	    organizer.on_new_information( new_input);
-	    flex_file.append_record ( MAGNETOMETER_DATA, external_magnetometer_data);
 	  }
       }
 
