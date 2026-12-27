@@ -21,3 +21,5 @@ FRESULT f_getfree (const char *, DWORD *, FATFS **);
 #define MSD_ERROR ((uint8_t)0x01)
 #define SD_PRESENT ((uint8_t)0x01)
 inline uint8_t BSP_SD_IsDetected (void) { return SD_PRESENT; }
+// ff_gen_drv.h (included by the real fatfs.h): uSD_handler.cpp resets is_initialized on restart
+typedef struct { uint8_t is_initialized[1]; } Disk_drvTypeDef;

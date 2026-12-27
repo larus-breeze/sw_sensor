@@ -87,6 +87,7 @@ uint32_t wlan_link_crc32_hw_compute (const uint8_t *, uint32_t) { return 0; }
 bool read_software_update (void) { return false; }
 void write_crash_dump (bool) { abort (); }
 void stop_trace (void) {} // uSD_helpers.cpp (FreeRTOS 11 trace recorder, #358)
+extern "C" { Disk_drvTypeDef disk; } // ff_gen_drv.c: FatFs driver table
 void record_backtrace_here (void) {}
 void record_interrupted_task (void) {}
 bool crash_report_pending (void) { return false; }

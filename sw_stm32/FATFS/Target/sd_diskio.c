@@ -264,6 +264,13 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 #if (ENABLE_SD_DMA_CACHE_MAINTENANCE == 1)
   uint32_t alignedAddr;
 #endif
+  /* Larus: the DMA completion IRQ posts to SDQueueID - never start a
+   * transfer without it, see disk_initialize() in diskio.c */
+  if (SDQueueID == NULL)
+  {
+    return RES_NOTRDY;
+  }
+
   /*
   * ensure the SDCard is ready for a new operation
   */
@@ -428,6 +435,13 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 #if defined(ENABLE_SCRATCH_BUFFER)
   int32_t ret = MSD_ERROR; // stays defined for count == 0
 #endif
+
+  /* Larus: the DMA completion IRQ posts to SDQueueID - never start a
+   * transfer without it, see disk_initialize() in diskio.c */
+  if (SDQueueID == NULL)
+  {
+    return RES_NOTRDY;
+  }
 
   /*
   * ensure the SDCard is ready for a new operation
