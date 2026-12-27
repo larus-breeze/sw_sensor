@@ -48,6 +48,7 @@ COMMON reminder_flag perform_after_landing_actions;
 COMMON reminder_flag write_configuration_data_now;
 
 extern Semaphore setup_file_handling_completed;
+extern "C" Disk_drvTypeDef disk; // FatFs driver table, ff_gen_drv.c
 
 COMMON bool dump_sensor_readings;
 
@@ -360,6 +361,12 @@ restart:
 
   sd_card_mounted = false;
   logging_stopped_sd_full = false; // possibly a different card now
+
+  // Let the next mount run SD_initialize() -> BSP_SD_Init() again, as at boot.
+  // Otherwise FatFs keeps the drive "initialized" and a re-inserted card is
+  // used with the 1-bit bus that SD_init_below_watchdog() below leaves set,
+  // as the 4-bit bus is only configured by BSP_SD_Init().
+  disk.is_initialized[0] = 0;
 
   HAL_SD_DeInit (&hsd);
   if( ! BSP_PlatformIsDetected())
