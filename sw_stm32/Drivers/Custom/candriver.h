@@ -80,11 +80,23 @@ public:
     return RX_queue;
   }
   void reset(void);
+  //! bus error since the last call ? -> true and the CAN_ESR snapshot taken
+  //! at the error. For task context, the error interrupt only latches it.
+  bool fetch_bus_error( uint32_t &esr)
+  {
+    if( ! bus_error_pending)
+      return false;
+    esr = bus_error_status;
+    bus_error_pending = false;
+    return true;
+  }
 private:
   Queue <CANpacket> RX_queue;
   Queue <CANpacket> TX_queue;
   timer reset_timer;
-  bool locked;
+  volatile bool locked;
+  volatile bool bus_error_pending;	//!< set by the error ISR
+  volatile uint32_t bus_error_status;	//!< CAN_ESR at the error
 };
 
 extern COMMON can_driver_t CAN_driver; //!< singleton CAN driver object

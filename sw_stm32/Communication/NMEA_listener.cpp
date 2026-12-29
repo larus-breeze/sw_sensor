@@ -43,6 +43,7 @@ void NMEA_listener_task_runnable( void *)
   float value = 0.0f;
   char *ptr = NULL;
   CANpacket can_packet;
+  gateway_event_logger gateway_log( NMEA_TO_CAN);
 
   can_packet.id = 0x522;  // static id as the sensor does not use dynamic addressing.
   can_packet.dlc = 8;
@@ -84,6 +85,7 @@ void NMEA_listener_task_runnable( void *)
 			  can_packet.data_h[1] = 0;
 			  can_packet.data_f[1] = value;
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( MC_CREADY, can_packet.data_f[1]);
 			}
 		      else if (strncmp(rxNMEASentence,"$PLARS,H,BAL,",13) == 0)
 			{
@@ -93,6 +95,7 @@ void NMEA_listener_task_runnable( void *)
 			  can_packet.data_h[1] = 0;
 			  can_packet.data_f[1] = value;
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( BALLAST, can_packet.data_f[1]);
 			}
 		      else if (strncmp(rxNMEASentence,"$PLARS,H,BUGS,",14) == 0)
 			{
@@ -111,6 +114,7 @@ void NMEA_listener_task_runnable( void *)
 			  can_packet.data_h[1] = 0;
 			  can_packet.data_f[1] = value;
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( BUGS, can_packet.data_f[1]);
 			}
 		      else if (strncmp(rxNMEASentence,"$PLARS,H,QNH,",13) == 0)
 			{
@@ -120,30 +124,35 @@ void NMEA_listener_task_runnable( void *)
 			  can_packet.data_h[1] = 0;
 			  can_packet.data_f[1] = value * 100.0f; // NMEA hPa -> CAN Pa
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( QNH, can_packet.data_f[1]);
 			}
 		      else if (strncmp(rxNMEASentence,"$PLARS,H,CIR,0",14) == 0)  //Circling 0 => STF mode
 			{
 			  can_packet.data_h[0] = SYSWIDECONFIG_ITEM_ID_VARIO_MODE;
 			  can_packet.data_b[2] = 1;//1 is STF mode on can
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( VARIO_MODE, (float32_t)can_packet.data_b[2]);
 			}
 		      else if (strncmp(rxNMEASentence,"$PLARS,H,CIR,1",14) == 0) // Circling 1 => Vario mode
 			{
 			  can_packet.data_h[0] = SYSWIDECONFIG_ITEM_ID_VARIO_MODE;
 			  can_packet.data_b[2] = 0; //0 is vario mode on can
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( VARIO_MODE, (float32_t)can_packet.data_b[2]);
 			}
 		      else if (strcmp(rxNMEASentence,"$g,s0*") == 0)  //Remote Control Vario mode
 			{
 			  can_packet.data_h[0] = SYSWIDECONFIG_ITEM_ID_VARIO_MODE;
 			  can_packet.data_b[2] = 0; //vario/circling mode on can
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( VARIO_MODE, (float32_t)can_packet.data_b[2]);
 			}
 		      else if (strcmp(rxNMEASentence,"$g,s1*") == 0) //Remote Control STF mode
 			{
 			  can_packet.data_h[0] = SYSWIDECONFIG_ITEM_ID_VARIO_MODE;
 			  can_packet.data_b[2] = 1; //SpeedToFly/cruising mode on can
 			  CAN_enqueue(can_packet, portMAX_DELAY);
+			  gateway_log.log( VARIO_MODE, (float32_t)can_packet.data_b[2]);
 			}
 //		      drop_privileges();
 		    }

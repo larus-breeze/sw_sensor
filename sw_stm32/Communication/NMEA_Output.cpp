@@ -51,6 +51,7 @@ static void NMEA_runnable (void* data)
   bool success;
   suspend(); // and wait until the communicator wakes us up
   char fw_version[] = GIT_TAG_INFO;
+  gateway_event_logger gateway_log( CAN_TO_NMEA);
 
   // this task stays privileged: it may read the EEPROM data
   NMEA_GGA_RMC_enabled = configuration( NMEA_GGA_RMC_OFF) < 0.5f;
@@ -129,6 +130,7 @@ re_initialize: // in case of USART hangup
       while( parameter_setting_queue.receive( message, NO_WAIT))
 	{
 	  format_PLARS( message.value, message.type, next);
+	  gateway_log.log( message.type, message.value);
 	}
 
       NMEA_buf.length = next - NMEA_buf.string;

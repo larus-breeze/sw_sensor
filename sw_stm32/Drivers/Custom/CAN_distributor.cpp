@@ -85,14 +85,70 @@ static inline void distribute_CAN_packet(const CANpacket &p)
     }
 }
 
+#define CAN_LINK_POLL_MS	100	//!< link-state check interval
+#define CAN_LINK_UP_MS		1000	//!< error-free time to report CAN_BUS_OK
+
+//! Logs CAN link changes: CAN_BUS_ERROR when the driver goes off after a bus
+//! error, CAN_BUS_OK when it has been back on for 1 s without error. The
+//! sensor transmits all the time, so with no other node on the bus (cable
+//! off) the missing ACK raises an error within ms of each 10 s restart: an
+//! error-free second means frames get through. Repeated errors while the
+//! link is down are not logged again.
+static void check_CAN_link( void)
+{
+  static bool link_up = false;
+  static bool ever_up = false;
+  static TickType_t down_since = 0;	//!< tick of the CAN_BUS_ERROR
+  static TickType_t error_free_since = 0;	//!< tick of the last error or restart
+
+  TickType_t now = xTaskGetTickCount();
+  uint32_t esr;
+
+  if( CAN_driver.fetch_bus_error( esr))
+    {
+      if( link_up)
+	{
+	  uint16_t value = (uint16_t)( (esr & (CAN_ESR_EWGF | CAN_ESR_EPVF | CAN_ESR_BOFF | CAN_ESR_LEC))
+				      | (((esr & CAN_ESR_TEC) >> CAN_ESR_TEC_Pos) << 8));
+	  signal_debug_event( CAN_BUS_ERROR, (int16_t)value);
+	  link_up = false;
+	  down_since = now;
+	}
+      error_free_since = now;
+      return;
+    }
+
+  if( ! CAN_driver.ready()) // waiting for the 10 s restart
+    {
+      error_free_since = now;
+      return;
+    }
+
+  if( ! link_up && (now - error_free_since >= CAN_LINK_UP_MS))
+    {
+      unsigned seconds = 0; // first time after power-up
+      if( ever_up)
+	{
+	  seconds = (now - down_since) / 1000;
+	  if( seconds > 0x7fff)
+	    seconds = 0x7fff;
+	}
+      signal_debug_event( CAN_BUS_OK, (int16_t)seconds);
+      link_up = ever_up = true;
+    }
+}
+
 void CAN_RX_task_code (void*)
 {
   CANpacket p;
   while (1)
     {
-      CAN_driver.receive( p);
-      can_bridge_tap( p, 0);
-      distribute_CAN_packet(p);
+      if( CAN_driver.receive( p, CAN_LINK_POLL_MS))
+	{
+	  can_bridge_tap( p, 0);
+	  distribute_CAN_packet(p);
+	}
+      check_CAN_link();
     }
 }
 
