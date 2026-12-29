@@ -98,26 +98,31 @@ extern RestrictedTask uSD_handler_task;
 //!< (uSD task: LOGGER_PRIORITY) that starved the WWDG: a WATCHDOG crash dump
 //!< in task uSD on the first boot after power-up / card insertion. Run it
 //!< below the watchdog task, as the flash programming in read_software_update().
-static HAL_StatusTypeDef SD_init_below_watchdog (void)
+//!< The same holds for HAL_SD_ConfigWideBusOperation(): SD_FindSCR() polls
+//!< for the card's SCR with a "timeout" of 0xFFFFFFFF ms. A card that answers
+//!< late starved the WWDG there (fw 0.8.3-21, crash dump in task uSD, backtrace
+//!< f_open -> BSP_SD_Init -> HAL_SD_ConfigWideBusOperation -> SD_FindSCR).
+//!< wide_bus: also switch to the 4-bit bus, as BSP_SD_Init() does.
+static HAL_StatusTypeDef SD_init_below_watchdog (bool wide_bus)
 {
   UBaseType_t priority = uxTaskPriorityGet (NULL);
   if (priority >= WATCHDOG_TASK_PRIORITY)
     vTaskPrioritySet (NULL, WATCHDOG_TASK_PRIORITY - 1);
   HAL_StatusTypeDef result = HAL_SD_Init (&hsd);
+  if (wide_bus && (result == HAL_OK))
+    result = HAL_SD_ConfigWideBusOperation (&hsd, SDIO_BUS_WIDE_4B);
   if (priority >= WATCHDOG_TASK_PRIORITY)
     vTaskPrioritySet (NULL, priority);
   return result;
 }
 
 //!< Replaces the __weak CubeMX version (bsp_driver_sd.c), called by FatFs
-//!< when it mounts the card: same code, HAL_SD_Init() below the watchdog.
+//!< when it mounts the card: same code, but all of it below the watchdog.
 extern "C" uint8_t BSP_SD_Init (void)
 {
   if (BSP_SD_IsDetected () != SD_PRESENT)
     return MSD_ERROR;
-  if (SD_init_below_watchdog () != HAL_OK)
-    return MSD_ERROR;
-  if (HAL_SD_ConfigWideBusOperation (&hsd, SDIO_BUS_WIDE_4B) != HAL_OK)
+  if (SD_init_below_watchdog (true) != HAL_OK)
     return MSD_ERROR;
   return MSD_OK;
 }
@@ -364,8 +369,8 @@ restart:
 
   // Let the next mount run SD_initialize() -> BSP_SD_Init() again, as at boot.
   // Otherwise FatFs keeps the drive "initialized" and a re-inserted card is
-  // used with the 1-bit bus that SD_init_below_watchdog() below leaves set,
-  // as the 4-bit bus is only configured by BSP_SD_Init().
+  // used with the 1-bit bus that SD_init_below_watchdog(false) below leaves
+  // set, as the 4-bit bus is only configured by BSP_SD_Init().
   disk.is_initialized[0] = 0;
 
   HAL_SD_DeInit (&hsd);
@@ -382,7 +387,7 @@ restart:
     }
 
   delay(500); // ensure that there is some wait time after inserting a sd-card
-  HAL_StatusTypeDef hresult = SD_init_below_watchdog ();
+  HAL_StatusTypeDef hresult = SD_init_below_watchdog (false);
   if( hresult != HAL_OK)
     goto restart;
 
