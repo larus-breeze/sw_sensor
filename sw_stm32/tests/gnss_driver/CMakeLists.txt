@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(SW_STM32 ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 # another driver version can be tested by pointing this to its source
+# (it must set GNSS_reception_time_us, see GNSS.cpp)
 set(GNSS_DRIVER_SOURCE ${SW_STM32}/Communication/GNSS_driver.cpp CACHE FILEPATH "GNSS driver under test")
 
 add_executable(gnss_driver_test
@@ -58,3 +59,7 @@ add_test(NAME gnss_driver_x20d_float_heading_rejected
 add_test(NAME gnss_driver_x20d_float_heading_baseline
   COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin
           --baseline-mm 5650)
+# Other tasks delay the GNSS task by up to 3 ms: this must not reach the clock.
+add_test(NAME gnss_driver_x20d_task_latency
+  COMMAND gnss_driver_test ${CMAKE_CURRENT_SOURCE_DIR}/data/x20d_hdg200_pvt-daheading_60s.bin
+          --force-carrier-fixed --task-latency-us 3000)

@@ -28,6 +28,7 @@
 #include "GNSS.h"
 #include "GNSS_driver.h"
 #include "signal_flight_event.h"
+#include "system_support.h"
 
 #if RUN_GNSS
 
@@ -38,11 +39,12 @@
 
 extern D_GNSS_coordinates_t coordinates; // communicator.cpp
 extern Mutex GNSS_data_guard;            // communicator.cpp
-extern int32_t GNSS_message_age_ms;      // GNSS.cpp
+extern uint64_t GNSS_reception_time_us;  // GNSS.cpp
 
 COMMON UART_HandleTypeDef huart3;
 COMMON DMA_HandleTypeDef hdma_usart3_rx;
 COMMON  static TaskHandle_t USART3_task_Id = NULL;
+COMMON static volatile uint64_t half_transfer_time_us; // set by the DMA interrupt, 0: none in this buffer
 
 // configuration needed to suppress the superfluous messages on legacy F9P GNSS receivers
 ROM uint8_t config_message_0[] = { 0xb5, 0x62, 0x06, 0x01, 0x08, 0x00, 0x01, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x8b, 0xb5, 0x62, 0x06, 0x01, 0x02, 0x00, 0x01, 0x20, 0x2a, 0x53}; // timegps
@@ -109,6 +111,10 @@ extern "C" void
 DMA1_Stream1_IRQHandler (void)
 {
   BaseType_t HigherPriorityTaskWoken=0;
+  // both flags: the interrupt is too late to tell the time of the half transfer
+  if( __HAL_DMA_GET_FLAG( &hdma_usart3_rx, DMA_FLAG_HTIF1_5)
+      && ! __HAL_DMA_GET_FLAG( &hdma_usart3_rx, DMA_FLAG_TCIF1_5))
+    half_transfer_time_us = getTime_usec_from_ISR();
   HAL_DMA_IRQHandler (&hdma_usart3_rx);
   vTaskNotifyGiveFromISR( USART3_task_Id, &HigherPriorityTaskWoken);
   portEND_SWITCHING_ISR(HigherPriorityTaskWoken);
@@ -148,6 +154,16 @@ static void wait_for_quiet_line( void)
       quiet_ms = activity ? 0 : quiet_ms + 1;
       delay( 1);
     }
+}
+
+//! end of the reception, calculated from the half-transfer interrupt: a byte count, not a task switch.
+//! The burst has no gap longer than about 1 ms. 0 if there was no such interrupt.
+static uint64_t reception_time_us( unsigned buffer_size)
+{
+  uint64_t half = half_transfer_time_us;
+  if( half == 0)
+    return 0;
+  return half + ( ( buffer_size - buffer_size / 2) * UART_BITS_PER_BYTE * 1000000ull + GNSS_BAUDRATE / 2) / GNSS_BAUDRATE;
 }
 
 void USART_3_runnable (void *GNSS_type)
@@ -215,6 +231,7 @@ void USART_3_runnable (void *GNSS_type)
 #endif
 
       wait_for_quiet_line(); // start the fixed-length reception between two epochs
+      half_transfer_time_us = 0; // DMA is off: no interrupt can interfere
       result = HAL_UART_Receive_DMA (&huart3, USART_3_RX_buffer, buffer_size);
       if (result != HAL_OK)
 	{
@@ -263,13 +280,8 @@ void USART_3_runnable (void *GNSS_type)
 	      coordinates.sat_fix_type &= ~SAT_HEADING;
 	      GNSS_data_guard.release();
 
-	      // The clock sync in GNSS.update() assumes decoding right after a complete
-	      // reception, i.e. the second half of the buffer after the half-transfer
-	      // interrupt. Here the timeout ran instead: tell it the difference.
-	      GNSS_message_age_ms = HALF_DATA_PACKET_TIMEOUT_MS
-		  - ( buffer_size / 2 * UART_BITS_PER_BYTE * 1000 + GNSS_BAUDRATE / 2) / GNSS_BAUDRATE;
+	      GNSS_reception_time_us = reception_time_us( buffer_size); // as if the buffer had been filled
 	      GNSS_Result recovered = GNSS.update( USART_3_RX_buffer); // checks preamble and checksum
-	      GNSS_message_age_ms = 0;
 	      if( recovered < GNSS_ERROR_1)
 		GNSS_new_data_ready.set();
 	    }
@@ -277,6 +289,8 @@ void USART_3_runnable (void *GNSS_type)
 	}
 
       HAL_UART_Abort (&huart3);
+
+      GNSS_reception_time_us = reception_time_us( buffer_size);
 
       GNSS_Result result;
 

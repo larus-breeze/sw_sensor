@@ -55,6 +55,9 @@ extern USART_TypeDef sim_usart3; // sim.cpp
 #define __HAL_RCC_GPIOD_CLK_ENABLE() do {} while (0)
 #define __HAL_LINKDMA(h, field, dma) do { (h)->field = &(dma); (dma).Parent = (h); } while (0)
 #define __HAL_DMA_GET_COUNTER(h) sim_dma_remaining ()
+#define DMA_FLAG_HTIF1_5 0x400
+#define DMA_FLAG_TCIF1_5 0x800
+#define __HAL_DMA_GET_FLAG(h, flag) (sim_dma_half_transfer_flag () == ((flag) == DMA_FLAG_HTIF1_5))
 #define UART_FLAG_RXNE 0x20
 #define UART_FLAG_ORE 0x08
 // A byte received while the DMA is off sets RXNE; the firmware reads SR then DR,

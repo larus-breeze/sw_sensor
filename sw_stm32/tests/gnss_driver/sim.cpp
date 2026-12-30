@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+extern "C" void DMA1_Stream1_IRQHandler (void); // GNSS_driver.cpp
+
 namespace
 {
 uint64_t now_us = 0;
@@ -23,6 +25,9 @@ bool dma_active = false;
 bool dma_circular = false;
 bool rx_not_empty = false; // byte received while the DMA was off
 unsigned pending_notifications = 0;
+bool half_transfer_flag = false; // else: transfer complete
+unsigned task_latency_max_us = 0;
+uint32_t random_state = 1;
 sim_poll_callback_t poll_callback = nullptr;
 
 void deliver (const sim_byte_t &b)
@@ -34,10 +39,16 @@ void deliver (const sim_byte_t &b)
     }
   dma_buffer[dma_count++] = b.value;
   if (dma_count == dma_size / 2)
-    ++pending_notifications; // half transfer
+    {
+      ++pending_notifications;
+      half_transfer_flag = true;
+      DMA1_Stream1_IRQHandler ();
+    }
   if (dma_count == dma_size)
     {
-      ++pending_notifications; // transfer complete
+      ++pending_notifications;
+      half_transfer_flag = false; // transfer complete
+      DMA1_Stream1_IRQHandler ();
       if (dma_circular)
 	dma_count = 0;
       else
@@ -98,6 +109,11 @@ bool sim_notify_wait (uint32_t ticks)
   if (pending_notifications == 0)
     return false;
   pending_notifications = 0; // xTaskNotifyWait() clears the value on exit
+  if (task_latency_max_us > 0) // other tasks run first
+    {
+      random_state = random_state * 1103515245u + 12345u;
+      advance (now_us + (random_state >> 8) % task_latency_max_us, false);
+    }
   return true;
 }
 
@@ -107,6 +123,10 @@ uint32_t sim_notify_clear (void)
   pending_notifications = 0;
   return value;
 }
+
+void sim_set_task_latency_us (unsigned max) { task_latency_max_us = max; }
+
+bool sim_dma_half_transfer_flag (void) { return half_transfer_flag; }
 
 void sim_delay_ms (unsigned ms) { advance (now_us + 1000ull * ms, false); }
 
