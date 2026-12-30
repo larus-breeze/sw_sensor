@@ -125,6 +125,16 @@ uint64_t getTime_usec_privileged(void)
   return time + present_systick;
 }
 
+uint64_t getTime_usec_from_ISR(void)
+{
+  uint64_t time = getTime_usec_privileged();
+  // SysTick has a lower priority: its counter may have wrapped with the tick not yet
+  // counted, the time would then be 1 ms too early
+  if( SCB->ICSR & SCB_ICSR_PENDSTSET_Msk)
+    time = getTime_usec_privileged() + 1000;
+  return time;
+}
+
 inline BaseType_t xPortRaisePrivilege( void ) /* FREERTOS_SYSTEM_CALL */
 {
 BaseType_t xRunningPrivileged;

@@ -9,6 +9,7 @@
 #include "signal_flight_event.h"
 #include "communicator.h"
 #include "sim.h"
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -23,7 +24,6 @@ D_GNSS_coordinates_t coordinates;
 volatile uint32_t GNSS_activity_counter;
 reminder_flag GNSS_new_data_ready;
 Mutex GNSS_data_guard;
-extern int32_t GNSS_message_age_ms; // GNSS.cpp
 extern int32_t D_GNSS_baseline_mm;  // GNSS.cpp
 GNSS_type GNSS (coordinates);
 
@@ -32,10 +32,10 @@ namespace
 unsigned events_timeout_half, events_timeout_full, events_data_error;
 struct clock_sync_t
 {
-  uint64_t time_us;  // simulated time of the set_TOW() call
+  uint64_t time_us;  // local time passed to set_TOW()
   uint32_t time_key; // epoch of the NAV-PVT it was set from
   int32_t time_TOW;  // the time of week it was set to
-  bool recovered;    // NAV-PVT decoded after the full-transfer timeout
+  bool recovered;    // NAV-PVT decoded after a full-transfer timeout
 };
 std::vector<clock_sync_t> clock_syncs;
 }
@@ -183,11 +183,14 @@ void check (bool ok, const char *what)
 }
 }
 
-void test_set_TOW (int32_t time_TOW_now)
+void test_set_TOW (int32_t time_TOW, uint64_t local_time_us)
 {
   // GNSS.cpp sets the coordinates' time before the clock
-  clock_syncs.push_back ({ sim_now_us (), time_key (coordinates.hour, coordinates.minute, coordinates.second, coordinates.nano), time_TOW_now,
-      GNSS_message_age_ms != 0 });
+  static unsigned timeouts;
+  bool recovered = events_timeout_full != timeouts;
+  timeouts = events_timeout_full;
+  clock_syncs.push_back ({ local_time_us, time_key (coordinates.hour, coordinates.minute, coordinates.second, coordinates.nano), time_TOW,
+      recovered });
 }
 
 int main (int argc, char **argv)
@@ -195,7 +198,7 @@ int main (int argc, char **argv)
   if (argc < 2)
     {
       std::fprintf (stderr, "usage: %s RECORDING [--heading-delay-ms N] [--min-heading-percent N] [--max-clock-error-ms N]"
-		    " [--baseline-mm N] [--force-carrier-fixed] [-v]\n", argv[0]);
+		    " [--baseline-mm N] [--force-carrier-fixed] [--task-latency-us N] [-v]\n", argv[0]);
       return 2;
     }
   std::vector<recorded_message_t> messages = read_recording (argv[1]);
@@ -203,12 +206,15 @@ int main (int argc, char **argv)
   int dah_delay_ms = -1; // < 0: timing as recorded
   unsigned min_heading_percent = 95;
   int max_clock_error_ms = 4;
+  const int max_clock_scatter_us = 100;
   bool carrier_fixed = false;
   for (int i = 2; i < argc; ++i)
     if (std::strcmp (argv[i], "-v") == 0)
       verbose = true;
     else if ((std::strcmp (argv[i], "--baseline-mm") == 0) && (i + 1 < argc))
       D_GNSS_baseline_mm = std::atoi (argv[++i]); // as the communicator sets it from ANT_BASELENGTH
+    else if ((std::strcmp (argv[i], "--task-latency-us") == 0) && (i + 1 < argc))
+      sim_set_task_latency_us ((unsigned) std::atoi (argv[++i]));
     else if (std::strcmp (argv[i], "--force-carrier-fixed") == 0)
       carrier_fixed = true;
     else if ((std::strcmp (argv[i], "--heading-delay-ms") == 0) && (i + 1 < argc))
@@ -370,5 +376,21 @@ int main (int argc, char **argv)
   std::snprintf (text, sizeof(text), "clock set from a recovered NAV-PVT within %d ms (worst %lld ms of %u)",
 		 max_clock_error_ms, (long long) worst_error_ms, recovered);
   check (std::llabs (worst_error_ms) <= max_clock_error_ms, text);
+
+  // The local time belonging to an epoch must not depend on when the task ran or whether
+  // a timeout came first: same distance to the last byte of the NAV-PVT for every epoch.
+  int64_t min_us = INT64_MAX, max_us = INT64_MIN;
+  for (const clock_sync_t &c : clock_syncs)
+    {
+      auto e = pvt_end_us_by_time_key.find (c.time_key);
+      if (e == pvt_end_us_by_time_key.end ())
+	continue;
+      int64_t distance_us = (int64_t) c.time_us - (int64_t) e->second;
+      min_us = std::min (min_us, distance_us);
+      max_us = std::max (max_us, distance_us);
+    }
+  std::snprintf (text, sizeof(text), "clock set from the reception time, scatter %lld us in %zu epochs (at most %d)",
+		 (long long) (max_us - min_us), clock_syncs.size (), max_clock_scatter_us);
+  check (! clock_syncs.empty () && (max_us - min_us <= max_clock_scatter_us), text);
   return failures ? 1 : 0;
 }

@@ -43,9 +43,13 @@ COMMON uint64_t FAT_time; //!< DOS FAT time for file usage
 #define ANGLE_SCALE (double)1e-7
 #define GNSS_PACKET_DELAY_MS 8
 
-//! Extra age of the NAV-PVT passed to update() beyond the normal end of reception,
-//! set by the GNSS driver when it decodes a NAV-PVT only after a timeout (#351)
-COMMON int32_t GNSS_message_age_ms; // zeroed at start-up, used by the GNSS task (unprivileged)
+//! Local time (getTime_usec()) of the end of the reception decoded by update(), set by the
+//! GNSS driver. From the DMA interrupt, so neither task switching nor a timeout (#351) shifts
+//! the clock. 0: not known, take the present time.
+COMMON uint64_t GNSS_reception_time_us; // zeroed at start-up, used by the GNSS task (unprivileged)
+
+//! transmission time of a NAV-DAHEADING at 115200 baud, 10 bits per byte
+#define DAHEADING_TRANSMISSION_US (( sizeof( uBlox_DAHEADING) + 8) * 10 * 1000000 / 115200)
 
 //! Configured D-GNSS antenna distance |ANT_BASELENGTH| / mm, set by the communicator
 //! (the GNSS task can't read the EEPROM file). 0: not known, no length check.
@@ -214,7 +218,8 @@ GNSS_Result GNSS_type::update(const uint8_t * data)
 	// synchronize the timestamp clock with every PVT epoch (UTC time of week)
 	int32_t UTC_TOW = UTC_time_of_week_ms( pvt);
 	if( ( ( pvt.valid & PVT_VALID_DATE_TIME) == PVT_VALID_DATE_TIME) && ( UTC_TOW >= 0))
-	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS + GNSS_message_age_ms) % MS_PER_WEEK);
+	  set_TOW( ( UTC_TOW + GNSS_PACKET_DELAY_MS) % MS_PER_WEEK,
+		   GNSS_reception_time_us != 0 ? GNSS_reception_time_us : getTime_usec());
 
 	coordinates.speed_acc = pvt.sAcc * SCALE_MM;
 	noise.hAcc = pvt.hAcc * SCALE_MM;
@@ -400,6 +405,10 @@ GNSS_Result GNSS_type::update_combined ( const uint8_t *data, GNSS_configuration
 	    GNSS_data_guard.lock();
 	    coordinates.sat_fix_type &= ~SAT_HEADING;
 	    GNSS_data_guard.release();
+	    // Normally the NAV-DAHEADING follows the NAV-PVT of its epoch. Here an old one came
+	    // first and the NAV-PVT is at the end of the buffer: same clock reference as usual.
+	    if( heading_first && ( GNSS_reception_time_us != 0))
+	      GNSS_reception_time_us += DAHEADING_TRANSMISSION_US;
 	    return GNSS.update( pvt);
 	  }
 

@@ -77,9 +77,10 @@ inline int32_t get_TOW_privileged( void)
 }
 
 //! synchronize the time-of-week clock slowly to the GNSS time, see TOW_clock_control.h
-inline void set_TOW( int32_t time_TOW_now)
+//! @param local_time_us	local time (getTime_usec()) at which the time of week was time_TOW
+inline void set_TOW( int32_t time_TOW, uint64_t local_time_us)
 {
-  clock_TOW_offset = TOW_clock.update( getTime_usec(), time_TOW_now, clock_TOW_offset);
+  clock_TOW_offset = TOW_clock.update( local_time_us, time_TOW, clock_TOW_offset);
 }
 
 static inline bool is_airborne (void)
